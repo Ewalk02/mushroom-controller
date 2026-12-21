@@ -1,0 +1,460 @@
+#include "profiles.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "storage.h"
+
+static const char *TAG = "profiles";
+static profile_t s_profiles[PROFILE_MAX];
+static int s_count;
+
+static void fill(profile_t *p, const char *id, const char *name, const char *sci,
+                 const char *category, const char *notes,
+                 int t0, int t1, int rh0, int rh1, int light_h,
+                 int in_on, int in_every, int circ_on, int circ_every)
+{
+    memset(p, 0, sizeof(*p));
+    strncpy(p->id, id, sizeof(p->id) - 1);
+    strncpy(p->name, name, sizeof(p->name) - 1);
+    strncpy(p->scientific, sci, sizeof(p->scientific) - 1);
+    strncpy(p->category, category, sizeof(p->category) - 1);
+    strncpy(p->notes, notes, sizeof(p->notes) - 1);
+    p->temp_low_f = t0;
+    p->temp_high_f = t1;
+    p->rh_low = rh0;
+    p->rh_high = rh1;
+    p->light_hours = light_h;
+    p->led_brightness = 80;
+    p->intake_on_s = in_on;
+    p->intake_every_s = in_every;
+    p->circ_on_s = circ_on;
+    p->circ_every_s = circ_every;
+    p->pin_rh_low = rh0 + 1;
+    p->pin_rh_high = rh1;
+    p->fruit_rh_low = rh0;
+    p->fruit_rh_high = rh1;
+    p->recover_rh_low = rh0 > 4 ? rh0 - 4 : 0;
+    p->recover_rh_high = rh1 > 3 ? rh1 - 3 : rh1;
+    p->pin_days = 5;
+    p->fruit_days = 7;
+}
+
+static void load_factory_one(int index, profile_t *out)
+{
+    const char *standard = "Adjustable starting preset, not a guaranteed optimum.";
+    const char *shared = "Prefers cool-to-mild fruiting temps, moderate fresh air, and consistent moisture.";
+
+    switch (index) {
+    case 0:
+        fill(out, "blue_oyster", "Blue Oyster", "Pleurotus ostreatus",
+             "Gourmet", standard, 55, 65, 88, 93, 12, 45, 300, 30, 300);
+        break;
+    case 1:
+        fill(out, "pink_oyster", "Pink Oyster", "Pleurotus djamor",
+             "Gourmet", standard, 70, 85, 88, 93, 12, 45, 300, 30, 300);
+        break;
+    case 2:
+        fill(out, "lions_mane", "Lion's Mane", "Hericium erinaceus",
+             "Gourmet", standard, 60, 68, 88, 93, 12, 45, 300, 30, 300);
+        break;
+    case 3:
+        fill(out, "shiitake", "Shiitake", "Lentinula edodes",
+             "Gourmet", standard, 60, 70, 85, 90, 12, 30, 600, 30, 300);
+        break;
+    case 4:
+        fill(out, "chestnut", "Chestnut", "Pholiota adiposa",
+             "Gourmet", standard, 60, 70, 88, 93, 12, 30, 420, 30, 300);
+        break;
+    case 5:
+        fill(out, "king_oyster", "King Oyster", "Pleurotus eryngii",
+             "Gourmet", standard, 50, 65, 85, 90, 12, 30, 600, 20, 300);
+        break;
+    case 6:
+        fill(out, "turkey_tail", "Turkey Tail", "Trametes versicolor",
+             "Medicinal", standard, 55, 70, 88, 93, 12, 30, 600, 30, 300);
+        break;
+    case 7:
+        fill(out, "reishi", "Reishi Conk", "Ganoderma lucidum",
+             "Medicinal", standard, 75, 85, 88, 93, 12, 30, 420, 20, 300);
+        break;
+    case 8:
+        fill(out, "pioppino", "Pioppino", "Cyclocybe aegerita",
+             "Gourmet", standard, 60, 70, 88, 92, 12, 45, 420, 30, 300);
+        break;
+    case 9:
+        fill(out, "enoki", "Enoki", "Flammulina velutipes",
+             "Gourmet", standard, 45, 60, 88, 93, 10, 30, 600, 20, 300);
+        break;
+    case 10:
+        fill(out, "cordyceps", "Cordyceps", "Cordyceps militaris",
+             "Medicinal",
+             "Prefers cool-to-mild fruiting temps, moderate fresh air, and consistent moisture. Harvest when clubs are bright orange and firm.",
+             60, 70, 85, 92, 12, 30, 600, 20, 300);
+        break;
+    default:
+        fill(out, "psilocybin", "Psilocybin", "Psilocybe cubensis",
+             "Specialty", shared, 60, 70, 85, 92, 12, 30, 600, 20, 300);
+        break;
+    }
+}
+
+static void nvs_key(const char *id, char *out, size_t len)
+{
+    snprintf(out, len, "p_%s", id);
+}
+
+static void sd_path(const char *id, char *out, size_t len)
+{
+    snprintf(out, len, "/sdcard/myco/profiles/%s.json", id);
+}
+
+static void sanitize(char *text)
+{
+    if (text == NULL) {
+        return;
+    }
+    for (char *p = text; *p; p++) {
+        if (*p == '"' || *p == '\\' || *p == '\n' || *p == '\r') {
+            *p = ' ';
+        }
+    }
+}
+
+static void to_json(const profile_t *p, char *out, size_t len)
+{
+    profile_t clean = *p;
+    sanitize(clean.name);
+    sanitize(clean.scientific);
+    sanitize(clean.category);
+    sanitize(clean.notes);
+    snprintf(out, len,
+             "{\"id\":\"%s\",\"name\":\"%s\",\"sci\":\"%s\",\"cat\":\"%s\",\"notes\":\"%s\","
+             "\"t0\":%d,\"t1\":%d,\"rh0\":%d,\"rh1\":%d,\"lh\":%d,\"led\":%d,"
+             "\"ion\":%d,\"iev\":%d,\"con\":%d,\"cev\":%d,\"pd\":%d,\"fd\":%d}",
+             clean.id, clean.name, clean.scientific, clean.category, clean.notes,
+             clean.temp_low_f, clean.temp_high_f, clean.rh_low, clean.rh_high,
+             clean.light_hours, clean.led_brightness, clean.intake_on_s, clean.intake_every_s,
+             clean.circ_on_s, clean.circ_every_s, clean.pin_days, clean.fruit_days);
+}
+
+static bool json_str(const char *json, const char *key, char *out, size_t out_len)
+{
+    char pattern[24];
+    snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
+    const char *start = strstr(json, pattern);
+    if (start == NULL) {
+        return false;
+    }
+    start += strlen(pattern);
+    const char *end = strchr(start, '"');
+    if (end == NULL) {
+        return false;
+    }
+    size_t n = (size_t)(end - start);
+    if (n >= out_len) {
+        n = out_len - 1;
+    }
+    memcpy(out, start, n);
+    out[n] = '\0';
+    return true;
+}
+
+static int json_int(const char *json, const char *key, int fallback)
+{
+    char pattern[24];
+    snprintf(pattern, sizeof(pattern), "\"%s\":", key);
+    const char *start = strstr(json, pattern);
+    if (start == NULL) {
+        return fallback;
+    }
+    return atoi(start + strlen(pattern));
+}
+
+static bool from_json(const char *json, profile_t *p)
+{
+    if (json == NULL || p == NULL || !json_str(json, "id", p->id, sizeof(p->id))) {
+        return false;
+    }
+    json_str(json, "name", p->name, sizeof(p->name));
+    json_str(json, "sci", p->scientific, sizeof(p->scientific));
+    json_str(json, "cat", p->category, sizeof(p->category));
+    json_str(json, "notes", p->notes, sizeof(p->notes));
+    p->temp_low_f = json_int(json, "t0", p->temp_low_f);
+    p->temp_high_f = json_int(json, "t1", p->temp_high_f);
+    p->rh_low = json_int(json, "rh0", p->rh_low);
+    p->rh_high = json_int(json, "rh1", p->rh_high);
+    p->light_hours = json_int(json, "lh", p->light_hours);
+    p->led_brightness = json_int(json, "led", p->led_brightness);
+    p->intake_on_s = json_int(json, "ion", p->intake_on_s);
+    p->intake_every_s = json_int(json, "iev", p->intake_every_s);
+    p->circ_on_s = json_int(json, "con", p->circ_on_s);
+    p->circ_every_s = json_int(json, "cev", p->circ_every_s);
+    p->pin_days = json_int(json, "pd", p->pin_days);
+    p->fruit_days = json_int(json, "fd", p->fruit_days);
+    p->pin_rh_low = p->rh_low + 1;
+    p->pin_rh_high = p->rh_high;
+    p->fruit_rh_low = p->rh_low;
+    p->fruit_rh_high = p->rh_high;
+    p->recover_rh_low = p->rh_low > 4 ? p->rh_low - 4 : 0;
+    p->recover_rh_high = p->rh_high > 3 ? p->rh_high - 3 : p->rh_high;
+    return p->name[0] != '\0';
+}
+
+static bool load_saved(const char *id, profile_t *p)
+{
+    char key[16];
+    char json[512];
+    nvs_key(id, key, sizeof(key));
+    if (storage_nvs_get_str(key, json, sizeof(json)) && from_json(json, p)) {
+        return true;
+    }
+    if (storage_sd_mounted()) {
+        char path[80];
+        sd_path(id, path, sizeof(path));
+        if (storage_read_text(path, json, sizeof(json)) && from_json(json, p)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool persist_profile(const profile_t *p)
+{
+    char key[16];
+    char json[512];
+    nvs_key(p->id, key, sizeof(key));
+    to_json(p, json, sizeof(json));
+    const bool nvs_ok = storage_nvs_set_str(key, json);
+    if (storage_sd_mounted()) {
+        char path[80];
+        sd_path(p->id, path, sizeof(path));
+        storage_write_atomic(path, json);
+    }
+    return nvs_ok;
+}
+
+static void persist_user_ids(void)
+{
+    char list[128] = {0};
+    for (int i = PROFILE_BUILTIN; i < s_count; i++) {
+        if (list[0] != '\0') {
+            strncat(list, ",", sizeof(list) - strlen(list) - 1);
+        }
+        strncat(list, s_profiles[i].id, sizeof(list) - strlen(list) - 1);
+    }
+    storage_nvs_set_str("user_ids", list);
+    storage_nvs_set_i32("user_count", s_count - PROFILE_BUILTIN);
+}
+
+static void clamp_profile(profile_t *p)
+{
+    if (p->temp_low_f < 40) {
+        p->temp_low_f = 40;
+    }
+    if (p->temp_high_f > 95) {
+        p->temp_high_f = 95;
+    }
+    if (p->temp_low_f > p->temp_high_f) {
+        p->temp_high_f = p->temp_low_f;
+    }
+    if (p->rh_low < 50) {
+        p->rh_low = 50;
+    }
+    if (p->rh_high > 98) {
+        p->rh_high = 98;
+    }
+    if (p->rh_low > p->rh_high) {
+        p->rh_high = p->rh_low;
+    }
+    if (p->light_hours < 0) {
+        p->light_hours = 0;
+    }
+    if (p->light_hours > 24) {
+        p->light_hours = 24;
+    }
+    if (p->led_brightness < 0) {
+        p->led_brightness = 0;
+    }
+    if (p->led_brightness > 100) {
+        p->led_brightness = 100;
+    }
+    if (p->intake_on_s < 5) {
+        p->intake_on_s = 5;
+    }
+    if (p->intake_every_s < 60) {
+        p->intake_every_s = 60;
+    }
+    if (p->circ_on_s < 5) {
+        p->circ_on_s = 5;
+    }
+    if (p->circ_every_s < 60) {
+        p->circ_every_s = 60;
+    }
+    if (p->pin_days < 1) {
+        p->pin_days = 1;
+    }
+    if (p->fruit_days < 1) {
+        p->fruit_days = 1;
+    }
+    p->pin_rh_low = p->rh_low + 1;
+    p->pin_rh_high = p->rh_high;
+    p->fruit_rh_low = p->rh_low;
+    p->fruit_rh_high = p->rh_high;
+    p->recover_rh_low = p->rh_low > 4 ? p->rh_low - 4 : 0;
+    p->recover_rh_high = p->rh_high > 3 ? p->rh_high - 3 : p->rh_high;
+}
+
+void profiles_init(void)
+{
+    s_count = PROFILE_BUILTIN;
+    for (int i = 0; i < PROFILE_BUILTIN; i++) {
+        load_factory_one(i, &s_profiles[i]);
+        profile_t saved = s_profiles[i];
+        if (load_saved(s_profiles[i].id, &saved)) {
+            strncpy(saved.id, s_profiles[i].id, sizeof(saved.id) - 1);
+            clamp_profile(&saved);
+            s_profiles[i] = saved;
+        }
+    }
+
+    char ids[128] = {0};
+    storage_nvs_get_str("user_ids", ids, sizeof(ids));
+    char *cursor = ids;
+    while (cursor != NULL && *cursor != '\0' && s_count < PROFILE_MAX) {
+        char *comma = strchr(cursor, ',');
+        if (comma != NULL) {
+            *comma = '\0';
+        }
+        profile_t user;
+        memset(&user, 0, sizeof(user));
+        fill(&user, cursor, "New Profile", "User profile", "Custom",
+             "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+        if (load_saved(cursor, &user)) {
+            strncpy(user.id, cursor, sizeof(user.id) - 1);
+            clamp_profile(&user);
+            s_profiles[s_count++] = user;
+        }
+        cursor = comma != NULL ? comma + 1 : NULL;
+    }
+
+    if (storage_sd_mounted()) {
+        char body[256];
+        snprintf(body, sizeof(body),
+                 "{\"count\":%d,\"note\":\"Compiled presets remain available if SD is missing.\"}",
+                 s_count);
+        storage_write_atomic("/sdcard/myco/profiles/presets.json", body);
+    }
+    ESP_LOGI(TAG, "Loaded %d profiles", s_count);
+}
+
+int profiles_count(void)
+{
+    return s_count;
+}
+
+const profile_t *profiles_get(int index)
+{
+    if (index < 0 || index >= s_count) {
+        return NULL;
+    }
+    return &s_profiles[index];
+}
+
+const profile_t *profiles_find(const char *id)
+{
+    if (id == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < s_count; i++) {
+        if (strcmp(s_profiles[i].id, id) == 0) {
+            return &s_profiles[i];
+        }
+    }
+    return NULL;
+}
+
+bool profiles_is_user(int index)
+{
+    return index >= PROFILE_BUILTIN && index < s_count;
+}
+
+bool profiles_save(int index, const profile_t *profile)
+{
+    if (profile == NULL || index < 0 || index >= s_count) {
+        return false;
+    }
+    profile_t next = *profile;
+    strncpy(next.id, s_profiles[index].id, sizeof(next.id) - 1);
+    clamp_profile(&next);
+    if (!persist_profile(&next)) {
+        return false;
+    }
+    s_profiles[index] = next;
+    ESP_LOGI(TAG, "Saved profile %s", next.id);
+    return true;
+}
+
+int profiles_create_user(void)
+{
+    if (s_count >= PROFILE_MAX) {
+        return -1;
+    }
+    int serial = 1;
+    char id[16];
+    do {
+        snprintf(id, sizeof(id), "user%02d", serial++);
+    } while (profiles_find(id) != NULL && serial < 100);
+
+    profile_t user;
+    fill(&user, id, "New Profile", "User profile", "Custom",
+         "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+    s_profiles[s_count] = user;
+    const int index = s_count++;
+    persist_profile(&user);
+    persist_user_ids();
+    ESP_LOGI(TAG, "Created user profile %s", id);
+    return index;
+}
+
+bool profiles_restore(int index)
+{
+    if (index < 0 || index >= s_count) {
+        return false;
+    }
+    if (index < PROFILE_BUILTIN) {
+        char key[16];
+        nvs_key(s_profiles[index].id, key, sizeof(key));
+        storage_nvs_erase_key(key);
+        load_factory_one(index, &s_profiles[index]);
+        if (storage_sd_mounted()) {
+            persist_profile(&s_profiles[index]);
+        }
+        ESP_LOGI(TAG, "Restored factory profile %s", s_profiles[index].id);
+        return true;
+    }
+
+    profile_t user;
+    fill(&user, s_profiles[index].id, "New Profile", "User profile", "Custom",
+         "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+    return profiles_save(index, &user);
+}
+
+bool profiles_save_custom(const profile_t *profile)
+{
+    if (profile == NULL) {
+        return false;
+    }
+    const profile_t *found = profiles_find(profile->id);
+    if (found == NULL) {
+        return false;
+    }
+    for (int i = 0; i < s_count; i++) {
+        if (strcmp(s_profiles[i].id, profile->id) == 0) {
+            return profiles_save(i, profile);
+        }
+    }
+    return false;
+}

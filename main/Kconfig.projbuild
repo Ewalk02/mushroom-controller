@@ -1,0 +1,17 @@
+# ESP-Hosted USB host manifest flags are integers so Component Manager can
+# tell "USB off" from "not configured yet". Default 0 keeps SDIO Wi-Fi only.
+menu "MYCO CHAMBER"
+
+config ESP_HOSTED_HOST_USB_CDC_ACM_MANIFEST
+    int
+    default 0
+
+config ESP_HOSTED_HOST_USB_CHERRYUSB_MANIFEST
+    int
+    default 0
+
+config ESP_HOSTED_HOST_USB_RNDIS_MANIFEST
+    int
+    default 0
+
+endmenu

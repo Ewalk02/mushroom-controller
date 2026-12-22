@@ -1739,15 +1739,93 @@ static void restore_one_profile(lv_event_t *e)
     show_settings();
 }
 
+static void use_settings_screen(void)
+{
+    use_forest_screen(PAGE_SET);
+    lv_obj_set_layout(s_body, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(s_body, 10, 0);
+    lv_obj_set_style_pad_row(s_body, 8, 0);
+    lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
+    lv_obj_add_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static lv_obj_t *settings_card(lv_obj_t *parent, int h)
+{
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_width(card, lv_pct(100));
+    lv_obj_set_height(card, h);
+    lv_obj_set_style_bg_color(card, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 12, 0);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    return card;
+}
+
+static lv_obj_t *settings_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *user, uint32_t bg)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_width(btn, lv_pct(100));
+    lv_obj_set_height(btn, 44);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_radius(btn, 12, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user);
+    lv_obj_t *label = lv_label_create(btn);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(label);
+    return btn;
+}
+
+static lv_obj_t *settings_tile(lv_obj_t *parent, const char *icon, const char *title, const char *note,
+                               lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *tile = lv_button_create(parent);
+    lv_obj_set_size(tile, 378, 72);
+    lv_obj_set_style_bg_color(tile, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(tile, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(tile, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(tile, 1, 0);
+    lv_obj_set_style_radius(tile, 14, 0);
+    lv_obj_set_style_shadow_width(tile, 0, 0);
+    lv_obj_set_style_pad_all(tile, 10, 0);
+    lv_obj_add_event_cb(tile, cb, LV_EVENT_CLICKED, user);
+    lv_obj_t *icon_lab = plain_label(tile, icon, COL_ON, &lv_font_montserrat_18);
+    lv_obj_align(icon_lab, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *name = plain_label(tile, title, COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 36, 4);
+    lv_obj_t *hint = plain_label(tile, note, COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 36, -2);
+    return tile;
+}
+
 static void show_restore_profiles(void)
 {
-    add_label(s_body, "Restore a profile to its default settings.", COL_TEXT);
-    add_btn(s_body, "BACK", back_from_restore, NULL);
+    lv_obj_t *title = plain_label(s_body, "Restore Profiles", COL_TEXT, &lv_font_montserrat_20);
+    (void)title;
+    lv_obj_t *hint = plain_label(s_body, "Return a species profile to its saved default values.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+    settings_btn(s_body, "BACK", back_from_restore, NULL, 0x1A3320);
     for (int i = 0; i < profiles_count(); i++) {
         const profile_t *profile = profiles_get(i);
-        char label[48];
-        snprintf(label, sizeof(label), "RESTORE  %s", profile->name);
-        add_btn(s_body, label, restore_one_profile, (void *)(intptr_t)i);
+        lv_obj_t *card = settings_card(s_body, 64);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(card, restore_one_profile, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *name = plain_label(card, profile->name, COL_TEXT, &lv_font_montserrat_16);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_t *sci = plain_label(card, profile->scientific, COL_MUTED, &lv_font_montserrat_12);
+        lv_obj_align(sci, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_obj_t *action = plain_label(card, "RESTORE", COL_ON, &lv_font_montserrat_12);
+        lv_obj_align(action, LV_ALIGN_RIGHT_MID, 0, 0);
     }
 }
 
@@ -1776,8 +1854,8 @@ static void show_ota_prompt(void)
     lv_obj_set_size(s_ota_overlay, 560, 440);
     lv_obj_add_flag(s_ota_overlay, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_center(s_ota_overlay);
-    lv_obj_set_style_bg_color(s_ota_overlay, lv_color_hex(COL_PANEL), 0);
-    lv_obj_set_style_bg_opa(s_ota_overlay, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_ota_overlay, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(s_ota_overlay, LV_OPA_90, 0);
     lv_obj_set_style_border_color(s_ota_overlay, lv_color_hex(COL_LINE), 0);
     lv_obj_set_style_border_width(s_ota_overlay, 2, 0);
     lv_obj_set_style_radius(s_ota_overlay, 16, 0);
@@ -1798,10 +1876,10 @@ static void show_ota_prompt(void)
     lv_label_set_long_mode(notes, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(notes, lv_pct(100));
 
-    add_btn(s_ota_overlay, "INSTALL UPDATE", ota_prompt_install, NULL);
-    add_btn(s_ota_overlay, "REMIND ME LATER", ota_prompt_later, NULL);
-    add_btn(s_ota_overlay, "SKIP THIS VERSION", ota_prompt_skip, NULL);
-    add_btn(s_ota_overlay, "VIEW RELEASE NOTES", ota_prompt_notes, NULL);
+    settings_btn(s_ota_overlay, "INSTALL UPDATE", ota_prompt_install, NULL, 0x1F7A34);
+    settings_btn(s_ota_overlay, "REMIND ME LATER", ota_prompt_later, NULL, 0x1A3320);
+    settings_btn(s_ota_overlay, "SKIP THIS VERSION", ota_prompt_skip, NULL, 0x1A3320);
+    settings_btn(s_ota_overlay, "VIEW RELEASE NOTES", ota_prompt_notes, NULL, 0x1A3320);
     s_ota_prompt = true;
 }
 
@@ -1810,11 +1888,13 @@ static void begin_approved_install(void)
     hide_ota_overlay();
     s_ota_grow_confirm = false;
     s_ota_progress = true;
-    use_plain_screen(PAGE_SET);
+    use_settings_screen();
     set_nav_visible(false);
-    add_label(s_body, "Installing firmware update", COL_TEXT);
-    add_label(s_body, "Outputs stay OFF. Do not remove power.", COL_GOLD);
-    s_ota_progress_lab = add_label(s_body, "Starting...", COL_MUTED);
+    plain_label(s_body, "Installing firmware update", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *warn = settings_card(s_body, 88);
+    plain_label(warn, "Outputs stay OFF. Do not remove power.", COL_GOLD, &lv_font_montserrat_16);
+    s_ota_progress_lab = plain_label(warn, "Starting...", COL_MUTED, &lv_font_montserrat_14);
+    lv_obj_align(s_ota_progress_lab, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     if (s_ota_from_sd) {
         ota_mgr_install_from_sd();
     } else {
@@ -1842,14 +1922,16 @@ static void request_install_update(void)
     if (grow_is_controlling() || grow_get().run == GROW_PAUSED) {
         s_ota_grow_confirm = true;
         hide_ota_overlay();
-        use_plain_screen(PAGE_SET);
-        add_label(s_body, "A grow is active.", COL_GOLD);
-        add_label(s_body,
-                  "Environmental controls will pause briefly while the controller "
-                  "saves the grow, turns outputs OFF, and installs the update.",
-                  COL_TEXT);
-        add_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL);
-        add_btn(s_body, "CANCEL", ota_cancel_grow, NULL);
+        use_settings_screen();
+        plain_label(s_body, "A grow is active", COL_GOLD, &lv_font_montserrat_20);
+        lv_obj_t *card = settings_card(s_body, 96);
+        lv_obj_t *msg = plain_label(card,
+                                    "Environmental controls will pause briefly while the controller saves the grow, turns outputs OFF, and installs the update.",
+                                    COL_TEXT, &lv_font_montserrat_14);
+        lv_obj_set_width(msg, lv_pct(100));
+        lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+        settings_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL, 0x1F7A34);
+        settings_btn(s_body, "CANCEL", ota_cancel_grow, NULL, 0x1A3320);
         return;
     }
     begin_approved_install();
@@ -1892,10 +1974,14 @@ static void show_ota_notes(bool from_prompt)
 {
     const ota_status_t ota = ota_mgr_status();
     s_settings_fw_notes = true;
-    use_plain_screen(PAGE_SET);
-    add_label(s_body, "Release notes", COL_TEXT);
-    add_label(s_body, ota.notes[0] ? ota.notes : "No release notes were published.", COL_MUTED);
-    add_btn(s_body, "BACK", back_from_fw_notes, NULL);
+    use_settings_screen();
+    plain_label(s_body, "Release Notes", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *card = settings_card(s_body, 180);
+    lv_obj_t *notes = plain_label(card, ota.notes[0] ? ota.notes : "No release notes were published.",
+                                  COL_MUTED, &lv_font_montserrat_14);
+    lv_obj_set_width(notes, lv_pct(100));
+    lv_label_set_long_mode(notes, LV_LABEL_LONG_WRAP);
+    settings_btn(s_body, "BACK", back_from_fw_notes, NULL, 0x1A3320);
     if (from_prompt) {
         s_ota_prompt = true;
     }
@@ -1972,14 +2058,16 @@ static void fw_install_sd(lv_event_t *e)
     if (grow_is_controlling() || grow_get().run == GROW_PAUSED) {
         hide_ota_overlay();
         s_ota_grow_confirm = true;
-        use_plain_screen(PAGE_SET);
-        add_label(s_body, "A grow is active.", COL_GOLD);
-        add_label(s_body,
-                  "Environmental controls will pause briefly while the controller "
-                  "saves the grow, turns outputs OFF, and installs the SD update.",
-                  COL_TEXT);
-        add_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL);
-        add_btn(s_body, "CANCEL", ota_cancel_grow, NULL);
+        use_settings_screen();
+        plain_label(s_body, "A grow is active", COL_GOLD, &lv_font_montserrat_20);
+        lv_obj_t *card = settings_card(s_body, 96);
+        lv_obj_t *msg = plain_label(card,
+                                    "Environmental controls will pause briefly while the controller saves the grow, turns outputs OFF, and installs the SD update.",
+                                    COL_TEXT, &lv_font_montserrat_14);
+        lv_obj_set_width(msg, lv_pct(100));
+        lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+        settings_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL, 0x1F7A34);
+        settings_btn(s_body, "CANCEL", ota_cancel_grow, NULL, 0x1A3320);
         return;
     }
     begin_approved_install();
@@ -1988,11 +2076,17 @@ static void fw_install_sd(lv_event_t *e)
 static void show_firmware_settings(void)
 {
     const ota_status_t ota = ota_mgr_status();
+    plain_label(s_body, "Firmware Update", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *sub = plain_label(s_body, "Check GitHub for a signed release, then approve the install.",
+                                COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(sub, lv_pct(100));
+
+    lv_obj_t *card = settings_card(s_body, 168);
     char line[768];
     snprintf(line, sizeof(line),
-             "Installed: v%s\nLatest: %s\nLast check: %s\nWi-Fi: %s\nInternet time: %s\n"
-             "Status: %s\nSource: %s/%s\nAuto check: %s\nAuto install: OFF\n"
-             "Rollback: %s\nHistory: %s",
+             "Installed  v%s\nLatest  %s\nLast check  %s\nWi-Fi  %s     Time  %s\n"
+             "Status  %s\nSource  %s/%s\nAuto check  %s     Auto install  OFF\n"
+             "Rollback  %s\nHistory  %s",
              ota.installed_version,
              ota.available_version[0] ? ota.available_version : "unknown",
              ota.last_check[0] ? ota.last_check : "never",
@@ -2003,57 +2097,87 @@ static void show_firmware_settings(void)
              ota.auto_check ? "ON" : "OFF",
              ota.pending_verify ? "pending validation" : (ota.rollback_possible ? "available" : "not available"),
              ota.history[0] ? ota.history : "none");
-    add_label(s_body, "Settings  >  System  >  Firmware Update", COL_GOLD);
-    add_label(s_body, line, COL_TEXT);
-    add_btn(s_body, "CHECK FOR UPDATES", fw_check_now, NULL);
+    lv_obj_t *info = plain_label(card, line, COL_TEXT, &lv_font_montserrat_12);
+    lv_obj_set_width(info, lv_pct(100));
+    lv_label_set_long_mode(info, LV_LABEL_LONG_WRAP);
+
+    settings_btn(s_body, "CHECK FOR UPDATES", fw_check_now, NULL, 0x1F7A34);
     if (ota.update_available) {
-        add_btn(s_body, "INSTALL UPDATE", fw_install_now, NULL);
-        add_btn(s_body, "REMIND LATER", fw_remind_now, NULL);
-        add_btn(s_body, "SKIP THIS VERSION", fw_skip_now, NULL);
-        add_btn(s_body, "VIEW RELEASE NOTES", fw_notes_now, NULL);
+        settings_btn(s_body, "INSTALL UPDATE", fw_install_now, NULL, 0x1F7A34);
+        settings_btn(s_body, "REMIND LATER", fw_remind_now, NULL, 0x1A3320);
+        settings_btn(s_body, "SKIP THIS VERSION", fw_skip_now, NULL, 0x1A3320);
+        settings_btn(s_body, "VIEW RELEASE NOTES", fw_notes_now, NULL, 0x1A3320);
     }
-    add_btn(s_body, ota.auto_check ? "DISABLE AUTOMATIC CHECKS" : "ENABLE AUTOMATIC CHECKS",
-            fw_toggle_auto, NULL);
-    add_btn(s_body, "INSTALL FROM MICROSD", fw_install_sd, NULL);
-    add_btn(s_body, "BACK", back_from_firmware, NULL);
+    settings_btn(s_body, ota.auto_check ? "DISABLE AUTOMATIC CHECKS" : "ENABLE AUTOMATIC CHECKS",
+                 fw_toggle_auto, NULL, 0x1A3320);
+    settings_btn(s_body, "INSTALL FROM MICROSD", fw_install_sd, NULL, 0x1A3320);
+    settings_btn(s_body, "BACK", back_from_firmware, NULL, 0x1A3320);
 }
 
 static void show_settings(void)
 {
-    use_plain_screen(PAGE_SET);
-    if (s_settings_restore) {
-        show_restore_profiles();
-        return;
-    }
     if (s_settings_fw_notes) {
         show_ota_notes(false);
+        return;
+    }
+    use_settings_screen();
+    if (s_settings_restore) {
+        show_restore_profiles();
         return;
     }
     if (s_settings_fw) {
         show_firmware_settings();
         return;
     }
+
     const settings_t settings = settings_get();
     const light_cal_info_t cal = light_cal_info();
     char wifi[64];
     wifi_mgr_status(wifi, sizeof(wifi));
-    char line[280];
+
+    plain_label(s_body, "Settings", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *sub = plain_label(s_body, "Chamber status, network, firmware, and saved defaults.",
+                                COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(sub, lv_pct(100));
+
+    lv_obj_t *status = settings_card(s_body, 136);
+    char line[360];
     snprintf(line, sizeof(line),
-             "%s\nClock: %s\nSD: %s\nRH %d-%d cutoff %d\nLED %02d:%02d-%02d:%02d  %d%%\n"
-             "Light cal: GPIO%d full scale %d, relative %%\nToken on device only\nAPI token %s",
+             "%s\nClock  %s\nSD card  %s\nHumidity  %d-%d%% RH, cutoff %d%%\n"
+             "LED  %02d:%02d-%02d:%02d   %d%%\nLight sensor  GPIO%d, full scale %d\n"
+             "API token  %s",
              wifi, time_mgr_status(), storage_sd_mounted() ? "mounted" : "missing",
              settings.rh_low, settings.rh_high, settings.rh_cutoff,
              settings.led_on_min / 60, settings.led_on_min % 60,
              settings.led_off_min / 60, settings.led_off_min % 60, settings.led_brightness,
              cal.gpio, cal.full_scale_raw, settings_api_token());
-    add_label(s_body, line, COL_TEXT);
-    add_btn(s_body, settings.circ2_installed ? "CIRC FAN 2 INSTALLED" : "MARK CIRC FAN 2 INSTALLED",
-            toggle_circ2, NULL);
-    add_btn(s_body, "WIFI SETUP", open_setup, NULL);
-    add_btn(s_body, "FIRMWARE UPDATE", open_firmware_settings, NULL);
-    add_btn(s_body, "RESTORE PROFILES", open_restore_profiles, NULL);
-    add_btn(s_body, "BACKUP", backup_now, NULL);
-    add_btn(s_body, "FACTORY RESET", factory_reset, NULL);
+    lv_obj_t *info = plain_label(status, line, COL_TEXT, &lv_font_montserrat_12);
+    lv_obj_set_width(info, lv_pct(100));
+    lv_label_set_long_mode(info, LV_LABEL_LONG_WRAP);
+
+    lv_obj_t *grid = lv_obj_create(s_body);
+    lv_obj_set_width(grid, lv_pct(100));
+    lv_obj_set_height(grid, 248);
+    lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(grid, 0, 0);
+    lv_obj_set_style_pad_all(grid, 0, 0);
+    lv_obj_set_style_pad_row(grid, 8, 0);
+    lv_obj_set_style_pad_column(grid, 8, 0);
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+
+    settings_tile(grid, LV_SYMBOL_WIFI, "Wi-Fi Setup", "Change the chamber network", open_setup, NULL);
+    settings_tile(grid, LV_SYMBOL_DOWNLOAD, "Firmware Update", "Check GitHub or microSD",
+                  open_firmware_settings, NULL);
+    settings_tile(grid, LV_SYMBOL_LIST, "Restore Profiles", "Reset a species to defaults",
+                  open_restore_profiles, NULL);
+    settings_tile(grid, LV_SYMBOL_LOOP, "Circ Fan 2",
+                  settings.circ2_installed ? "Marked installed" : "Mark as installed",
+                  toggle_circ2, NULL);
+    settings_tile(grid, LV_SYMBOL_SAVE, "Backup", "Save settings and light calibration",
+                  backup_now, NULL);
+    settings_tile(grid, LV_SYMBOL_WARNING, "Factory Reset", "Restore chamber defaults",
+                  factory_reset, NULL);
 }
 
 static void finish_setup(void)

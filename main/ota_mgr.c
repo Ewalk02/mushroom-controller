@@ -226,8 +226,8 @@ static esp_err_t http_get(const char *url, char *body, size_t body_len, int *sta
         .timeout_ms = HTTP_TIMEOUT_MS,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .keep_alive_enable = false,
-        .buffer_size = 4096,
-        .buffer_size_tx = 2048,
+        .buffer_size = 8192,
+        .buffer_size_tx = 4096,
         .max_redirection_count = 5,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
@@ -419,12 +419,15 @@ static bool download_https_image(const char *url, const ota_manifest_t *manifest
         return false;
     }
 
+    /* GitHub release downloads redirect to a long CDN URL. The default 512-byte
+     * transmit buffer cannot hold that request line, so OTA never starts. */
     esp_http_client_config_t http = {
         .url = url,
         .timeout_ms = HTTP_TIMEOUT_MS,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .keep_alive_enable = true,
-        .buffer_size = 4096,
+        .keep_alive_enable = false,
+        .buffer_size = 8192,
+        .buffer_size_tx = 4096,
         .max_redirection_count = 5,
     };
     esp_https_ota_config_t ota = {
@@ -433,6 +436,7 @@ static bool download_https_image(const char *url, const ota_manifest_t *manifest
     esp_https_ota_handle_t handle = NULL;
     esp_err_t err = esp_https_ota_begin(&ota, &handle);
     if (err != ESP_OK) {
+        ESP_LOGE(TAG, "HTTPS OTA begin failed: %s", esp_err_to_name(err));
         snprintf(reason, reason_len, "HTTPS OTA could not start");
         return false;
     }

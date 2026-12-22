@@ -12,8 +12,10 @@
 #include "esp_timer.h"
 #include "grow.h"
 #include "light_cal.h"
+#include "fw_version.h"
 #include "logger.h"
 #include "lvgl.h"
+#include "ota_mgr.h"
 #include "outputs.h"
 #include "profiles.h"
 #include "sensors.h"
@@ -57,6 +59,14 @@ static int s_profile_index;
 static bool s_grow_detail;
 static bool s_grow_edit;
 static bool s_settings_restore;
+static bool s_settings_fw;
+static bool s_settings_fw_notes;
+static bool s_ota_prompt;
+static bool s_ota_grow_confirm;
+static bool s_ota_progress;
+static bool s_ota_from_sd;
+static lv_obj_t *s_ota_overlay;
+static lv_obj_t *s_ota_progress_lab;
 static bool s_nav_before_kb;
 static profile_t s_edit_profile;
 static lv_obj_t *s_edit_name;
@@ -112,6 +122,10 @@ static void show_manual(void);
 static void show_settings(void);
 static void show_setup(void);
 static void show_history(void);
+static void hide_ota_overlay(void);
+static void show_ota_prompt(void);
+static void show_ota_notes(bool from_prompt);
+static void show_firmware_settings(void);
 
 static void clear_home_refs(void)
 {
@@ -183,7 +197,14 @@ static void nav_home(lv_event_t *e) { (void)e; show_home(); }
 static void nav_grow(lv_event_t *e) { (void)e; s_grow_detail = false; s_grow_edit = false; show_grow(); }
 static void nav_hist(lv_event_t *e) { (void)e; show_history(); }
 static void nav_man(lv_event_t *e) { (void)e; show_manual(); }
-static void nav_set(lv_event_t *e) { (void)e; s_settings_restore = false; show_settings(); }
+static void nav_set(lv_event_t *e)
+{
+    (void)e;
+    s_settings_restore = false;
+    s_settings_fw = false;
+    s_settings_fw_notes = false;
+    show_settings();
+}
 
 static void highlight_nav(ui_page_t page)
 {
@@ -1443,11 +1464,286 @@ static void show_restore_profiles(void)
     }
 }
 
+static void hide_ota_overlay(void)
+{
+    if (s_ota_overlay) {
+        lv_obj_delete(s_ota_overlay);
+        s_ota_overlay = NULL;
+    }
+    s_ota_prompt = false;
+}
+
+static void ota_prompt_install(lv_event_t *e);
+static void ota_prompt_later(lv_event_t *e);
+static void ota_prompt_skip(lv_event_t *e);
+static void ota_prompt_notes(lv_event_t *e);
+
+static void show_ota_prompt(void)
+{
+    if (s_ota_prompt || s_root == NULL || s_splash_active) {
+        return;
+    }
+    const ota_status_t ota = ota_mgr_status();
+    hide_ota_overlay();
+    s_ota_overlay = lv_obj_create(s_root);
+    lv_obj_set_size(s_ota_overlay, 560, 440);
+    lv_obj_add_flag(s_ota_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_center(s_ota_overlay);
+    lv_obj_set_style_bg_color(s_ota_overlay, lv_color_hex(COL_PANEL), 0);
+    lv_obj_set_style_bg_opa(s_ota_overlay, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(s_ota_overlay, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(s_ota_overlay, 2, 0);
+    lv_obj_set_style_radius(s_ota_overlay, 16, 0);
+    lv_obj_set_style_pad_all(s_ota_overlay, 16, 0);
+    lv_obj_set_flex_flow(s_ota_overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_ota_overlay, 8, 0);
+    lv_obj_add_flag(s_ota_overlay, LV_OBJ_FLAG_FLOATING);
+
+    plain_label(s_ota_overlay, "MYCO CHAMBER", COL_GOLD, &lv_font_montserrat_18);
+    plain_label(s_ota_overlay, "Firmware Update Available", COL_TEXT, &lv_font_montserrat_20);
+    char line[96];
+    snprintf(line, sizeof(line), "Current Version: v%s", ota.installed_version);
+    plain_label(s_ota_overlay, line, COL_MUTED, &lv_font_montserrat_16);
+    snprintf(line, sizeof(line), "Available Version: v%s", ota.available_version);
+    plain_label(s_ota_overlay, line, COL_ON, &lv_font_montserrat_16);
+    lv_obj_t *notes = plain_label(s_ota_overlay, ota.notes[0] ? ota.notes : "See release notes for details.",
+                                  COL_TEXT, &lv_font_montserrat_14);
+    lv_label_set_long_mode(notes, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(notes, lv_pct(100));
+
+    add_btn(s_ota_overlay, "INSTALL UPDATE", ota_prompt_install, NULL);
+    add_btn(s_ota_overlay, "REMIND ME LATER", ota_prompt_later, NULL);
+    add_btn(s_ota_overlay, "SKIP THIS VERSION", ota_prompt_skip, NULL);
+    add_btn(s_ota_overlay, "VIEW RELEASE NOTES", ota_prompt_notes, NULL);
+    s_ota_prompt = true;
+}
+
+static void begin_approved_install(void)
+{
+    hide_ota_overlay();
+    s_ota_grow_confirm = false;
+    s_ota_progress = true;
+    use_plain_screen(PAGE_SET);
+    set_nav_visible(false);
+    add_label(s_body, "Installing firmware update", COL_TEXT);
+    add_label(s_body, "Outputs stay OFF. Do not remove power.", COL_GOLD);
+    s_ota_progress_lab = add_label(s_body, "Starting...", COL_MUTED);
+    if (s_ota_from_sd) {
+        ota_mgr_install_from_sd();
+    } else {
+        ota_mgr_install_approved();
+    }
+    s_ota_from_sd = false;
+}
+
+static void ota_confirm_grow(lv_event_t *e)
+{
+    (void)e;
+    begin_approved_install();
+}
+
+static void ota_cancel_grow(lv_event_t *e)
+{
+    (void)e;
+    s_ota_grow_confirm = false;
+    show_settings();
+}
+
+static void request_install_update(void)
+{
+    s_ota_from_sd = false;
+    if (grow_is_controlling() || grow_get().run == GROW_PAUSED) {
+        s_ota_grow_confirm = true;
+        hide_ota_overlay();
+        use_plain_screen(PAGE_SET);
+        add_label(s_body, "A grow is active.", COL_GOLD);
+        add_label(s_body,
+                  "Environmental controls will pause briefly while the controller "
+                  "saves the grow, turns outputs OFF, and installs the update.",
+                  COL_TEXT);
+        add_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL);
+        add_btn(s_body, "CANCEL", ota_cancel_grow, NULL);
+        return;
+    }
+    begin_approved_install();
+}
+
+static void ota_prompt_install(lv_event_t *e)
+{
+    (void)e;
+    request_install_update();
+}
+
+static void ota_prompt_later(lv_event_t *e)
+{
+    (void)e;
+    ota_mgr_remind_later();
+    hide_ota_overlay();
+}
+
+static void ota_prompt_skip(lv_event_t *e)
+{
+    (void)e;
+    ota_mgr_skip_version();
+    hide_ota_overlay();
+}
+
+static void back_from_fw_notes(lv_event_t *e)
+{
+    (void)e;
+    s_settings_fw_notes = false;
+    if (s_ota_prompt) {
+        show_settings();
+        show_ota_prompt();
+        return;
+    }
+    s_settings_fw = true;
+    show_settings();
+}
+
+static void show_ota_notes(bool from_prompt)
+{
+    const ota_status_t ota = ota_mgr_status();
+    s_settings_fw_notes = true;
+    use_plain_screen(PAGE_SET);
+    add_label(s_body, "Release notes", COL_TEXT);
+    add_label(s_body, ota.notes[0] ? ota.notes : "No release notes were published.", COL_MUTED);
+    add_btn(s_body, "BACK", back_from_fw_notes, NULL);
+    if (from_prompt) {
+        s_ota_prompt = true;
+    }
+}
+
+static void ota_prompt_notes(lv_event_t *e)
+{
+    (void)e;
+    hide_ota_overlay();
+    show_ota_notes(true);
+}
+
+static void open_firmware_settings(lv_event_t *e)
+{
+    (void)e;
+    s_settings_fw = true;
+    s_settings_fw_notes = false;
+    show_settings();
+}
+
+static void back_from_firmware(lv_event_t *e)
+{
+    (void)e;
+    s_settings_fw = false;
+    s_settings_fw_notes = false;
+    show_settings();
+}
+
+static void fw_check_now(lv_event_t *e)
+{
+    (void)e;
+    ota_mgr_request_check();
+    show_settings();
+}
+
+static void fw_install_now(lv_event_t *e)
+{
+    (void)e;
+    request_install_update();
+}
+
+static void fw_remind_now(lv_event_t *e)
+{
+    (void)e;
+    ota_mgr_remind_later();
+    show_settings();
+}
+
+static void fw_skip_now(lv_event_t *e)
+{
+    (void)e;
+    ota_mgr_skip_version();
+    show_settings();
+}
+
+static void fw_notes_now(lv_event_t *e)
+{
+    (void)e;
+    show_ota_notes(false);
+}
+
+static void fw_toggle_auto(lv_event_t *e)
+{
+    (void)e;
+    const ota_status_t ota = ota_mgr_status();
+    ota_mgr_set_auto_check(!ota.auto_check);
+    show_settings();
+}
+
+static void fw_install_sd(lv_event_t *e)
+{
+    (void)e;
+    s_ota_from_sd = true;
+    if (grow_is_controlling() || grow_get().run == GROW_PAUSED) {
+        hide_ota_overlay();
+        s_ota_grow_confirm = true;
+        use_plain_screen(PAGE_SET);
+        add_label(s_body, "A grow is active.", COL_GOLD);
+        add_label(s_body,
+                  "Environmental controls will pause briefly while the controller "
+                  "saves the grow, turns outputs OFF, and installs the SD update.",
+                  COL_TEXT);
+        add_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL);
+        add_btn(s_body, "CANCEL", ota_cancel_grow, NULL);
+        return;
+    }
+    begin_approved_install();
+}
+
+static void show_firmware_settings(void)
+{
+    const ota_status_t ota = ota_mgr_status();
+    char line[768];
+    snprintf(line, sizeof(line),
+             "Installed: v%s\nLatest: %s\nLast check: %s\nWi-Fi: %s\nInternet time: %s\n"
+             "Status: %s\nSource: %s/%s\nAuto check: %s\nAuto install: OFF\n"
+             "Rollback: %s\nHistory: %s",
+             ota.installed_version,
+             ota.available_version[0] ? ota.available_version : "unknown",
+             ota.last_check[0] ? ota.last_check : "never",
+             ota.wifi_connected ? "connected" : "offline",
+             ota.time_trusted ? "trusted" : "waiting",
+             ota.status[0] ? ota.status : ota_mgr_state_name(ota.state),
+             ota.github_owner, ota.github_repo,
+             ota.auto_check ? "ON" : "OFF",
+             ota.pending_verify ? "pending validation" : (ota.rollback_possible ? "available" : "not available"),
+             ota.history[0] ? ota.history : "none");
+    add_label(s_body, "Settings  >  System  >  Firmware Update", COL_GOLD);
+    add_label(s_body, line, COL_TEXT);
+    add_btn(s_body, "CHECK FOR UPDATES", fw_check_now, NULL);
+    if (ota.update_available) {
+        add_btn(s_body, "INSTALL UPDATE", fw_install_now, NULL);
+        add_btn(s_body, "REMIND LATER", fw_remind_now, NULL);
+        add_btn(s_body, "SKIP THIS VERSION", fw_skip_now, NULL);
+        add_btn(s_body, "VIEW RELEASE NOTES", fw_notes_now, NULL);
+    }
+    add_btn(s_body, ota.auto_check ? "DISABLE AUTOMATIC CHECKS" : "ENABLE AUTOMATIC CHECKS",
+            fw_toggle_auto, NULL);
+    add_btn(s_body, "INSTALL FROM MICROSD", fw_install_sd, NULL);
+    add_btn(s_body, "BACK", back_from_firmware, NULL);
+}
+
 static void show_settings(void)
 {
     use_plain_screen(PAGE_SET);
     if (s_settings_restore) {
         show_restore_profiles();
+        return;
+    }
+    if (s_settings_fw_notes) {
+        show_ota_notes(false);
+        return;
+    }
+    if (s_settings_fw) {
+        show_firmware_settings();
         return;
     }
     const settings_t settings = settings_get();
@@ -1467,6 +1763,7 @@ static void show_settings(void)
     add_btn(s_body, settings.circ2_installed ? "CIRC FAN 2 INSTALLED" : "MARK CIRC FAN 2 INSTALLED",
             toggle_circ2, NULL);
     add_btn(s_body, "WIFI SETUP", open_setup, NULL);
+    add_btn(s_body, "FIRMWARE UPDATE", open_firmware_settings, NULL);
     add_btn(s_body, "RESTORE PROFILES", open_restore_profiles, NULL);
     add_btn(s_body, "BACKUP", backup_now, NULL);
     add_btn(s_body, "FACTORY RESET", factory_reset, NULL);
@@ -2030,8 +2327,26 @@ void ui_refresh(void)
         bsp_display_unlock();
         return;
     }
+    if (s_ota_progress) {
+        const ota_status_t ota = ota_mgr_status();
+        if (s_ota_progress_lab) {
+            lv_label_set_text_fmt(s_ota_progress_lab, "%s  %d%%",
+                                  ota.status[0] ? ota.status : "Working", ota.progress_pct);
+        }
+        if (ota.state == OTA_STATE_FAILED) {
+            s_ota_progress = false;
+            s_ota_progress_lab = NULL;
+            s_settings_fw = true;
+            show_settings();
+        }
+        bsp_display_unlock();
+        return;
+    }
     if (s_home_active) {
         refresh_home();
+    }
+    if (!s_ota_prompt && !s_settings_fw_notes && !s_ota_grow_confirm && ota_mgr_should_prompt()) {
+        show_ota_prompt();
     }
     bsp_display_unlock();
 }

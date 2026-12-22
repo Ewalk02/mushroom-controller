@@ -151,6 +151,11 @@ settings_t settings_get(void)
     return s_settings;
 }
 
+bool settings_flush(void)
+{
+    return settings_save(&s_settings);
+}
+
 bool settings_save(const settings_t *settings)
 {
     if (settings == NULL || !valid(settings)) {

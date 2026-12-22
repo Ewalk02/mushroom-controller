@@ -1,0 +1,89 @@
+name: Firmware release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Point the release firmware at this GitHub repository
+        run: |
+          cat >> sdkconfig.defaults <<EOF
+          CONFIG_MYCO_OTA_GITHUB_OWNER="${{ github.repository_owner }}"
+          CONFIG_MYCO_OTA_GITHUB_REPO="${{ github.event.repository.name }}"
+          EOF
+
+      - name: Build ESP32-P4 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.0.1
+          target: esp32p4
+          path: "."
+          command: idf.py build
+
+      - name: Run host OTA logic tests
+        run: |
+          gcc -I main tools/test_ota_host.c main/semver.c -o /tmp/test_ota_host
+          /tmp/test_ota_host
+
+      - name: Confirm the application fits an 8 MB OTA slot
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          image = Path("build/mushroom_chamber_hwtest.bin")
+          size = image.stat().st_size
+          limit = 8 * 1024 * 1024
+          print(f"{image} is {size} bytes")
+          if size > limit:
+              raise SystemExit(f"firmware exceeds OTA slot ({size} > {limit})")
+          PY
+
+      - name: Sign the update manifest
+        env:
+          MYCO_OTA_SIGNING_KEY: ${{ secrets.MYCO_OTA_SIGNING_KEY }}
+        run: |
+          if [ -z "$MYCO_OTA_SIGNING_KEY" ]; then
+            echo "MYCO_OTA_SIGNING_KEY is not set. Refusing to publish an unsigned release."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$MYCO_OTA_SIGNING_KEY" > /tmp/ota_signing_key.pem
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          DATE="$(date -u +%Y-%m-%d)"
+          cp build/mushroom_chamber_hwtest.bin myco-chamber-esp32p4.bin
+          python3 tools/make_manifest.py \
+            --bin myco-chamber-esp32p4.bin \
+            --key /tmp/ota_signing_key.pem \
+            --out manifest.json \
+            --version "$VERSION" \
+            --build-id "${DATE}-${COMMIT}" \
+            --build-date "$DATE" \
+            --git-commit "$COMMIT" \
+            --notes "Stable Myco Chamber firmware ${VERSION}"
+          rm -f /tmp/ota_signing_key.pem
+          sha256sum myco-chamber-esp32p4.bin | tee myco-chamber-esp32p4.bin.sha256
+
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            myco-chamber-esp32p4.bin
+            manifest.json
+            myco-chamber-esp32p4.bin.sha256
+          generate_release_notes: true
+          draft: false
+          prerelease: false

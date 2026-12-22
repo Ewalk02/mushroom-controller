@@ -160,6 +160,7 @@ bool storage_ensure_layout(void)
         "/sdcard/myco/backups",
         "/sdcard/myco/exports",
         "/sdcard/myco/assets",
+        "/sdcard/myco/update",
     };
     bool ok = true;
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {

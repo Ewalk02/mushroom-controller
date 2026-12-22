@@ -195,7 +195,8 @@ Touch coordinates update at the bottom of the screen while a finger is down, and
 ```
 CMakeLists.txt              ESP-IDF project
 sdkconfig.defaults          P4 target, 32 MB flash, PSRAM, 4-DSI-TOUCH-A, LVGL
-partitions.csv              8 MB application partition
+partitions.csv              Dual 8 MB OTA application slots
+OTA_UPDATE.md               GitHub release, signing, USB migration, and rollback
 main/board_config.h         All chamber GPIO numbers, addresses, and timeouts
 main/outputs.c              MOSFET and LED PWM control, one output at a time
 main/sensors.c              I²C scan, SHT3X, INA219, GPIO20 ADC
@@ -207,5 +208,7 @@ main/app_main.c             Boot order
 ## Build status
 
 Compiled with ESP-IDF v6.0.1 for `esp32p4` chip revision v1.3. The image is `mushroom_chamber_hwtest.bin`, 851,904 bytes (`0xcffc0`), inside an 8 MB application partition. The build used `waveshare/esp32_p4_platform` 2.1.0, LVGL 9.6.1, and `espressif/esp_lcd_st7701` 2.0.3. It was run from a copy of this tree at a path without spaces, because a direct build in `Mushroom Controller` stops in Ninja with a split path.
+
+Firmware updates are documented in `OTA_UPDATE.md`. The first OTA-capable image must be flashed over USB with the new partition table. Do not erase the chip if Wi-Fi, grow state, and the GPIO20 photoresistor calibration (`BOARD_LIGHT_ADC_FULL_SCALE` = 3358) must be kept.
 
 `sdkconfig`, `build/`, `managed_components/`, and `dependencies.lock` are generated. They are not source.

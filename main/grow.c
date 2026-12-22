@@ -170,6 +170,11 @@ bool grow_save_as_custom(void)
     return profiles_save_custom(&s_grow.profile);
 }
 
+bool grow_flush(void)
+{
+    return persist();
+}
+
 grow_session_t grow_get(void)
 {
     return s_grow;

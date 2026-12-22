@@ -4,10 +4,12 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "fw_version.h"
 #include "grow.h"
 #include "light_cal.h"
 #include "logger.h"
 #include "lvgl.h"
+#include "ota_mgr.h"
 #include "outputs.h"
 #include "profiles.h"
 #include "safety.h"
@@ -72,6 +74,8 @@ void app_main(void)
     outputs_init();
 
     ESP_LOGI(TAG, "MYCO CHAMBER");
+    ESP_LOGI(TAG, "Firmware %s  hardware %s  partition schema %d",
+             FW_VERSION, FW_HARDWARE_TARGET, FW_PARTITION_SCHEMA);
     ESP_LOGI(TAG, "Outputs: mister GPIO%d, LED GPIO%d, intake GPIO%d, circulation GPIO%d, circ fan 2 GPIO%d, spare 1 GPIO%d",
              (int)BOARD_GPIO_MISTER, (int)BOARD_GPIO_LED, (int)BOARD_GPIO_INTAKE,
              (int)BOARD_GPIO_CIRCULATION, (int)BOARD_GPIO_CIRCULATION2, (int)BOARD_GPIO_SPARE1);
@@ -113,4 +117,6 @@ void app_main(void)
     control_start();
     logger_start();
     safety_start();
+    ota_mgr_start();
+    ota_mgr_boot_confirm();
 }

@@ -14,4 +14,21 @@ config ESP_HOSTED_HOST_USB_RNDIS_MANIFEST
     int
     default 0
 
+config MYCO_OTA_GITHUB_OWNER
+    string "GitHub release owner"
+    default "CONFIGURE_ME"
+    help
+        GitHub account or organization that publishes official firmware.
+        Leave CONFIGURE_ME until the release repository is chosen.
+
+config MYCO_OTA_GITHUB_REPO
+    string "GitHub release repository"
+    default "CONFIGURE_ME"
+    help
+        Repository name that publishes official firmware releases.
+
+config MYCO_OTA_CHANNEL
+    string "Firmware release channel"
+    default "stable"
+
 endmenu

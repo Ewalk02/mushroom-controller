@@ -1,0 +1,35 @@
+name: Firmware CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ESP32-P4 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.0.1
+          target: esp32p4
+          path: "."
+          command: idf.py build
+
+      - name: Run host OTA logic tests
+        run: |
+          gcc -I main tools/test_ota_host.c main/semver.c -o /tmp/test_ota_host
+          /tmp/test_ota_host
+
+      - name: Confirm the application fits an 8 MB OTA slot
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          size = Path("build/mushroom_chamber_hwtest.bin").stat().st_size
+          print(f"firmware size {size}")
+          if size > 8 * 1024 * 1024:
+              raise SystemExit("firmware exceeds OTA slot")
+          PY

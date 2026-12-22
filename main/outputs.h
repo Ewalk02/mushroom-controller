@@ -45,6 +45,7 @@ esp_err_t outputs_set(output_id_t id, bool on);
 esp_err_t outputs_toggle(output_id_t id);
 void outputs_set_led_percent(uint8_t percent);
 void outputs_all_off(output_stop_reason_t reason);
+void outputs_set_update_lock(bool locked);
 void outputs_service(void);
 void outputs_get_status(output_status_t *out);
 bool outputs_is_on(output_id_t id);

@@ -6,3 +6,6 @@ dependencies.lock
 .cache/
 *.pyc
 .DS_Store
+ota_signing_key.pem
+*.key
+.myco-chamber/

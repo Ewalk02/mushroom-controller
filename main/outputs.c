@@ -33,6 +33,7 @@ static const output_desc_t s_desc[OUTPUT_COUNT] = {
 
 static SemaphoreHandle_t s_lock;
 static bool s_armed;
+static bool s_update_lock;
 static bool s_led_ready;
 static bool s_led_pwm_running;
 static bool s_mister_allowed;
@@ -283,6 +284,11 @@ esp_err_t outputs_set(output_id_t id, bool on)
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
+    if (s_update_lock && on) {
+        xSemaphoreGive(s_lock);
+        ESP_LOGW(TAG, "%s stays OFF during firmware update", s_desc[id].name);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (on && s_desc[id].requires_ina && !s_mister_allowed) {
         xSemaphoreGive(s_lock);
         ESP_LOGW(TAG, "Mister stays OFF: INA219 was not detected");
@@ -340,6 +346,9 @@ void outputs_set_led_percent(uint8_t percent)
         percent = 100;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_update_lock) {
+        percent = 0;
+    }
     s_led_percent = percent;
     if (s_on[OUTPUT_LED]) {
         led_apply_duty(led_duty_for_percent(percent));
@@ -353,6 +362,17 @@ void outputs_all_off(output_stop_reason_t reason)
     drive_all_low();
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "All outputs OFF (%d)", (int)reason);
+}
+
+void outputs_set_update_lock(bool locked)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_update_lock = locked;
+    if (locked) {
+        drive_all_low();
+    }
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "Firmware update output lock %s", locked ? "ON" : "OFF");
 }
 
 void outputs_service(void)

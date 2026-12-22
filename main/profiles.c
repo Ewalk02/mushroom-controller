@@ -4,11 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "storage.h"
 
 static const char *TAG = "profiles";
-static profile_t s_profiles[PROFILE_MAX];
+static EXT_RAM_BSS_ATTR profile_t s_profiles[PROFILE_MAX];
 static int s_count;
 
 static void fill(profile_t *p, const char *id, const char *name, const char *sci,

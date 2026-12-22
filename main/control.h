@@ -12,6 +12,7 @@ typedef enum {
     APP_MANUAL_CONTROL,
     APP_FAULT,
     APP_RECOVERY,
+    APP_MAINTENANCE_UPDATE,
 } app_state_t;
 
 typedef struct {
@@ -35,6 +36,7 @@ typedef struct {
 
 void control_start(void);
 void control_set_manual(bool manual);
+void control_set_maintenance(bool maintenance);
 control_status_t control_get(void);
 void control_clear_fault(void);
 const char *control_state_name(app_state_t state);

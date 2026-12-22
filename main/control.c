@@ -17,6 +17,7 @@
 static const char *TAG = "control";
 static control_status_t s_status;
 static bool s_manual;
+static bool s_maintenance;
 static int64_t s_mist_started_us;
 static int64_t s_mist_stopped_us;
 static int64_t s_intake_cycle_us;
@@ -154,6 +155,12 @@ static void control_tick(void)
             s_rh_filt = (s_rh_filt * 0.7f) + (sensors.humidity_rh * 0.3f);
         }
         s_status.rh_filtered = s_rh_filt;
+    }
+
+    if (s_maintenance) {
+        s_status.state = APP_MAINTENANCE_UPDATE;
+        apply_outputs(false, false, false, false, 0);
+        return;
     }
 
     if (s_manual) {
@@ -305,8 +312,22 @@ void control_start(void)
     xTaskCreate(control_task, "control", 6144, NULL, 5, NULL);
 }
 
+void control_set_maintenance(bool maintenance)
+{
+    s_maintenance = maintenance;
+    if (maintenance) {
+        s_manual = false;
+        outputs_set_manual(false);
+        outputs_all_off(OUTPUT_STOP_USER);
+        s_status.state = APP_MAINTENANCE_UPDATE;
+    }
+}
+
 void control_set_manual(bool manual)
 {
+    if (s_maintenance) {
+        return;
+    }
     s_manual = manual;
     outputs_set_manual(manual);
     outputs_set_spare_allowed(manual);
@@ -337,6 +358,7 @@ const char *control_state_name(app_state_t state)
     case APP_MANUAL_CONTROL: return "MANUAL";
     case APP_FAULT: return "FAULT";
     case APP_RECOVERY: return "RECOVERY";
+    case APP_MAINTENANCE_UPDATE: return "UPDATE";
     default: return "UNKNOWN";
     }
 }

@@ -1,4 +1,12 @@
-# Name,     Type, SubType, Offset,  Size, Flags
-nvs,        data, nvs,     0x9000,  0x6000,
-phy_init,   data, phy,     0xf000,  0x1000,
-factory,    app,  factory, 0x10000, 8M,
+# Dual OTA layout for the 32 MB ESP32-P4-WIFI6.
+# NVS and PHY stay at the original offsets so a one-time USB flash of this
+# table can keep Wi-Fi credentials, settings, grow state, and calibration.
+# otadata occupies the first 8 KB of the old factory app region.
+# Each OTA slot is 8 MB, matching the previous factory application size.
+#
+# Name,     Type, SubType, Offset,    Size, Flags
+nvs,        data, nvs,     0x9000,    0x6000,
+phy_init,   data, phy,     0xf000,    0x1000,
+otadata,    data, ota,     0x10000,   0x2000,
+ota_0,      app,  ota_0,   0x20000,   8M,
+ota_1,      app,  ota_1,   0x820000,  8M,

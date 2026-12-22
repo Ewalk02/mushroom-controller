@@ -16,6 +16,9 @@ idf_component_register(
         "control.c"
         "logger.c"
         "net_api.c"
+        "semver.c"
+        "ota_manifest.c"
+        "ota_mgr.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_gpio
@@ -35,6 +38,12 @@ idf_component_register(
         esp_event
         esp_http_server
         lwip
+        app_update
+        esp_https_ota
+        esp_http_client
+        mbedtls
+        bootloader_support
+        esp_partition
     EMBED_FILES
         "assets/bg_home.rgb565"
         "assets/splash.rgb565"
@@ -65,4 +74,26 @@ idf_component_register(
         "assets/photo_psilocybin.rgb565"
         "assets/thumb_user.rgb565"
         "assets/photo_user.rgb565"
+)
+
+set(MYCO_GIT_COMMIT "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} rev-parse --short=12 HEAD
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE MYCO_GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+endif()
+if(MYCO_GIT_COMMIT STREQUAL "")
+    set(MYCO_GIT_COMMIT "unknown")
+endif()
+string(TIMESTAMP MYCO_BUILD_DATE "%Y-%m-%d")
+set(MYCO_BUILD_ID "${MYCO_BUILD_DATE}-${MYCO_GIT_COMMIT}")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    FW_GIT_COMMIT="${MYCO_GIT_COMMIT}"
+    FW_BUILD_DATE="${MYCO_BUILD_DATE}"
+    FW_BUILD_ID="${MYCO_BUILD_ID}"
 )

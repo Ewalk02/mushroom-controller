@@ -6,6 +6,7 @@
 
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "grow.h"
 #include "storage.h"
 
 static const char *TAG = "profiles";
@@ -395,6 +396,7 @@ bool profiles_save(int index, const profile_t *profile)
     }
     s_profiles[index] = next;
     ESP_LOGI(TAG, "Saved profile %s", next.id);
+    grow_apply_profile(&next);
     return true;
 }
 

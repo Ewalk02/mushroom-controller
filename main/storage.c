@@ -101,7 +101,7 @@ esp_err_t storage_mount_sd(void)
 
     const esp_vfs_fat_sdmmc_mount_config_t mount_config = {
         .format_if_mount_failed = false,
-        .max_files = 8,
+        .max_files = 16,
         .allocation_unit_size = 64 * 1024,
     };
 
@@ -155,6 +155,7 @@ bool storage_ensure_layout(void)
         "/sdcard/myco/grows",
         "/sdcard/myco/logs",
         "/sdcard/myco/logs/environment",
+        "/sdcard/myco/logs/sessions",
         "/sdcard/myco/logs/equipment",
         "/sdcard/myco/logs/faults",
         "/sdcard/myco/backups",

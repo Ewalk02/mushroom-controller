@@ -6,6 +6,8 @@
 
 #include "esp_log.h"
 #include "esp_random.h"
+#include "grow.h"
+#include "logger.h"
 #include "storage.h"
 
 static const char *TAG = "settings";
@@ -156,7 +158,7 @@ bool settings_flush(void)
     return settings_save(&s_settings);
 }
 
-bool settings_save(const settings_t *settings)
+bool settings_save_quiet(const settings_t *settings)
 {
     if (settings == NULL || !valid(settings)) {
         ESP_LOGE(TAG, "Rejected invalid settings");
@@ -177,6 +179,18 @@ bool settings_save(const settings_t *settings)
     }
     s_settings = next;
     ESP_LOGI(TAG, "Settings saved");
+    return true;
+}
+
+bool settings_save(const settings_t *settings)
+{
+    const settings_t before = s_settings;
+    if (!settings_save_quiet(settings)) {
+        return false;
+    }
+    if (grow_get().run != GROW_IDLE) {
+        logger_log_settings_change(&before, &s_settings);
+    }
     return true;
 }
 

@@ -38,6 +38,7 @@ bool grow_set_stage(grow_stage_t stage);
 bool grow_add_harvest(float grams);
 bool grow_next_flush(void);
 bool grow_save_as_custom(void);
+bool grow_apply_profile(const profile_t *profile);
 bool grow_flush(void);
 grow_session_t grow_get(void);
 const char *grow_stage_name(grow_stage_t stage);

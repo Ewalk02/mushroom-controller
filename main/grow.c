@@ -6,6 +6,7 @@
 
 #include "esp_log.h"
 #include "esp_random.h"
+#include "logger.h"
 #include "settings.h"
 #include "storage.h"
 #include "time_mgr.h"
@@ -33,7 +34,7 @@ static void apply_stage_targets(void)
     settings.led_brightness = s_grow.profile.led_brightness;
     settings.led_on_min = 7 * 60;
     settings.led_off_min = settings.led_on_min + s_grow.profile.light_hours * 60;
-    settings_save(&settings);
+    settings_save_quiet(&settings);
 }
 
 static bool persist(void)
@@ -104,7 +105,9 @@ bool grow_start(const profile_t *profile)
     s_grow.start_epoch = s_grow.start_clock_valid ? time(NULL) : 0;
     apply_stage_targets();
     ESP_LOGI(TAG, "Started grow %s from snapshot of %s", s_grow.id, profile->name);
-    return persist();
+    const bool ok = persist();
+    logger_session_begin(s_grow.id, &s_grow.profile);
+    return ok;
 }
 
 bool grow_pause(void)
@@ -127,6 +130,7 @@ bool grow_resume(void)
 
 bool grow_stop(void)
 {
+    logger_session_end();
     s_grow.run = GROW_IDLE;
     return persist();
 }
@@ -138,6 +142,7 @@ bool grow_set_stage(grow_stage_t stage)
     }
     s_grow.stage = stage;
     apply_stage_targets();
+    logger_session_stage(grow_stage_name(stage));
     return persist();
 }
 
@@ -150,6 +155,7 @@ bool grow_add_harvest(float grams)
     s_grow.harvest_g += grams;
     s_grow.stage = GROW_STAGE_RECOVERY;
     apply_stage_targets();
+    logger_session_stage("RECOVERY");
     return persist();
 }
 
@@ -162,12 +168,28 @@ bool grow_next_flush(void)
     s_grow.stage = GROW_STAGE_PINNING;
     s_grow.run = GROW_ACTIVE;
     apply_stage_targets();
+    logger_session_stage("PINNING");
     return persist();
 }
 
 bool grow_save_as_custom(void)
 {
     return profiles_save_custom(&s_grow.profile);
+}
+
+bool grow_apply_profile(const profile_t *profile)
+{
+    if (profile == NULL || s_grow.run == GROW_IDLE) {
+        return false;
+    }
+    if (strcmp(s_grow.profile.id, profile->id) != 0) {
+        return false;
+    }
+    const profile_t before = s_grow.profile;
+    s_grow.profile = *profile;
+    apply_stage_targets();
+    logger_log_profile_change(&before, &s_grow.profile);
+    return persist();
 }
 
 bool grow_flush(void)

@@ -8,7 +8,7 @@
 
 #define FW_PRODUCT_ID           "myco-chamber"
 #define FW_HARDWARE_TARGET      "waveshare-esp32-p4-wifi6"
-#define FW_VERSION              "1.0.0"
+#define FW_VERSION              "1.0.1"
 #define FW_CHANNEL              "stable"
 #define FW_SCHEMA_VERSION       1
 #define FW_PARTITION_SCHEMA     2

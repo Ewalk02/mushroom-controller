@@ -8,6 +8,7 @@
 #include "bsp/display.h"
 #include "bsp/esp32_p4_platform.h"
 #include "control.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "grow.h"
@@ -59,6 +60,10 @@ static int s_profile_index;
 static bool s_grow_detail;
 static bool s_grow_edit;
 static bool s_settings_restore;
+static bool s_hist_detail;
+static char s_hist_id[24];
+static char s_hist_ids[LOGGER_SESSION_MAX][24];
+static char s_hist_status[96];
 static bool s_settings_fw;
 static bool s_settings_fw_notes;
 static bool s_ota_prompt;
@@ -195,7 +200,13 @@ static lv_obj_t *add_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, v
 
 static void nav_home(lv_event_t *e) { (void)e; show_home(); }
 static void nav_grow(lv_event_t *e) { (void)e; s_grow_detail = false; s_grow_edit = false; show_grow(); }
-static void nav_hist(lv_event_t *e) { (void)e; show_history(); }
+static void nav_hist(lv_event_t *e)
+{
+    (void)e;
+    s_hist_detail = false;
+    s_hist_id[0] = '\0';
+    show_history();
+}
 static void nav_man(lv_event_t *e) { (void)e; show_manual(); }
 static void nav_set(lv_event_t *e)
 {
@@ -1353,10 +1364,197 @@ static void show_grow(void)
     }
 }
 
-static void export_csv(lv_event_t *e)
+static void hist_set_status(const char *text)
+{
+    strncpy(s_hist_status, text ? text : "", sizeof(s_hist_status) - 1);
+}
+
+static void dump_all_sessions(lv_event_t *e)
 {
     (void)e;
-    logger_export_csv();
+    char dest[96];
+    if (logger_dump_all(dest, sizeof(dest))) {
+        hist_set_status("Full log dump saved to the SD card exports folder.");
+    } else {
+        hist_set_status("Full dump failed. Check that the SD card is mounted.");
+    }
+    show_history();
+}
+
+static void dump_one_session(lv_event_t *e)
+{
+    const char *id = (const char *)lv_event_get_user_data(e);
+    char dest[96];
+    if (id && logger_dump_session(id, dest, sizeof(dest))) {
+        hist_set_status("Session dump saved to the SD card exports folder.");
+    } else {
+        hist_set_status("Session dump failed.");
+    }
+    show_history();
+}
+
+static void open_session(lv_event_t *e)
+{
+    const char *id = (const char *)lv_event_get_user_data(e);
+    if (id == NULL) {
+        return;
+    }
+    strncpy(s_hist_id, id, sizeof(s_hist_id) - 1);
+    s_hist_detail = true;
+    show_history();
+}
+
+static void back_from_session(lv_event_t *e)
+{
+    (void)e;
+    s_hist_detail = false;
+    s_hist_id[0] = '\0';
+    show_history();
+}
+
+static lv_obj_t *hist_card(lv_obj_t *parent, int h)
+{
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_width(card, lv_pct(100));
+    lv_obj_set_height(card, h);
+    lv_obj_set_style_bg_color(card, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 12, 0);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    return card;
+}
+
+static void show_history_detail(void)
+{
+    logger_session_info_t info;
+    if (!logger_read_session(s_hist_id, &info)) {
+        s_hist_detail = false;
+        show_history();
+        return;
+    }
+
+    lv_obj_t *head = hist_card(s_body, 86);
+    lv_obj_t *thumb = lv_image_create(head);
+    lv_image_set_src(thumb, ui_assets_thumb(info.species));
+    lv_obj_align(thumb, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *name = plain_label(head, info.name[0] ? info.name : info.species, COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 88, 4);
+    char meta[80];
+    snprintf(meta, sizeof(meta), "%s  ·  %s", info.active ? "ACTIVE" : "COMPLETE",
+             info.stage[0] ? info.stage : "SESSION");
+    lv_obj_t *stage = plain_label(head, meta, COL_ON, &lv_font_montserrat_14);
+    lv_obj_align(stage, LV_ALIGN_TOP_LEFT, 88, 34);
+
+    lv_obj_t *dates = hist_card(s_body, 148);
+    char line[220];
+    snprintf(line, sizeof(line),
+             "Start: %s\nEnd: %s\nPinning: %s\nFruiting: %s\nRecovery: %s",
+             info.start[0] ? info.start : "--",
+             info.end[0] ? info.end : (info.active ? "in progress" : "--"),
+             info.pinning[0] ? info.pinning : "--",
+             info.fruiting[0] ? info.fruiting : "--",
+             info.recovery[0] ? info.recovery : "--");
+    lv_obj_t *dates_lab = plain_label(dates, line, COL_TEXT, &lv_font_montserrat_14);
+    lv_obj_set_width(dates_lab, lv_pct(100));
+
+    lv_obj_t *note = hist_card(s_body, 72);
+    plain_label(note, "This session folder stores the starting profile, minute-by-minute temperature, humidity and light, and any mid-grow setting changes.",
+                COL_MUTED, &lv_font_montserrat_12);
+
+    add_btn(s_body, "DUMP THIS SESSION", dump_one_session, s_hist_id);
+    add_btn(s_body, "BACK TO HISTORY", back_from_session, NULL);
+}
+
+static void show_history(void)
+{
+    use_forest_screen(PAGE_HIST);
+    lv_obj_set_layout(s_body, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(s_body, 10, 0);
+    lv_obj_set_style_pad_row(s_body, 8, 0);
+    lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
+    lv_obj_add_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
+
+    if (s_hist_detail && s_hist_id[0]) {
+        show_history_detail();
+        return;
+    }
+
+    lv_obj_t *title = plain_label(s_body, "Grow History", COL_TEXT, &lv_font_montserrat_20);
+    (void)title;
+    lv_obj_t *sub = plain_label(s_body,
+                                "Each grow keeps its own session file with start and end dates, stage changes, and minute samples.",
+                                COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(sub, lv_pct(100));
+
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
+    lv_obj_t *now = hist_card(s_body, 58);
+    char live[96];
+    snprintf(live, sizeof(live), "Live  %.1f F    %.1f%% RH    Light %d%%",
+             sensors.sht_valid ? sensors_c_to_f(sensors.temperature_c) : 0.0f,
+             sensors.sht_valid ? sensors.humidity_rh : 0.0f,
+             sensors.light_percent);
+    plain_label(now, live, COL_TEXT, &lv_font_montserrat_16);
+    char sd[64];
+    snprintf(sd, sizeof(sd), "SD card %s", storage_sd_mounted() ? "ready" : "missing");
+    lv_obj_t *sd_lab = plain_label(now, sd, COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_align(sd_lab, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    add_btn(s_body, "DUMP FULL SD LOGS", dump_all_sessions, NULL);
+    if (s_hist_status[0]) {
+        add_label(s_body, s_hist_status, COL_GOLD);
+    }
+
+    logger_session_info_t *sessions = heap_caps_calloc(LOGGER_SESSION_MAX, sizeof(logger_session_info_t),
+                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (sessions == NULL) {
+        sessions = calloc(LOGGER_SESSION_MAX, sizeof(logger_session_info_t));
+    }
+    int count = 0;
+    if (sessions) {
+        count = logger_list_sessions(sessions, LOGGER_SESSION_MAX);
+    }
+    if (count == 0) {
+        lv_obj_t *empty = hist_card(s_body, 72);
+        plain_label(empty, "No grow sessions have been logged yet.", COL_MUTED, &lv_font_montserrat_14);
+    }
+    for (int i = 0; i < count; i++) {
+        lv_obj_t *card = hist_card(s_body, 92);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        strncpy(s_hist_ids[i], sessions[i].id, sizeof(s_hist_ids[i]) - 1);
+        lv_obj_add_event_cb(card, open_session, LV_EVENT_CLICKED, s_hist_ids[i]);
+        lv_obj_t *thumb = lv_image_create(card);
+        lv_image_set_src(thumb, ui_assets_thumb(sessions[i].species));
+        lv_obj_align(thumb, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *name = plain_label(card, sessions[i].name[0] ? sessions[i].name : sessions[i].species,
+                                     COL_TEXT, &lv_font_montserrat_16);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 84, 2);
+        char meta[96];
+        snprintf(meta, sizeof(meta), "%s   %s",
+                 sessions[i].start[0] ? sessions[i].start : "start unknown",
+                 sessions[i].active ? "Active" : (sessions[i].end[0] ? sessions[i].end : "Ended"));
+        lv_obj_t *meta_lab = plain_label(card, meta, COL_MUTED, &lv_font_montserrat_12);
+        lv_obj_align(meta_lab, LV_ALIGN_TOP_LEFT, 84, 28);
+        lv_obj_t *stage = plain_label(card, sessions[i].stage[0] ? sessions[i].stage : "SESSION",
+                                      COL_ON, &lv_font_montserrat_12);
+        lv_obj_align(stage, LV_ALIGN_BOTTOM_LEFT, 84, 0);
+
+        lv_obj_t *dump = lv_button_create(card);
+        lv_obj_set_size(dump, 92, 36);
+        lv_obj_align(dump, LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_set_style_bg_color(dump, lv_color_hex(0x1F7A34), 0);
+        lv_obj_set_style_radius(dump, 10, 0);
+        lv_obj_add_event_cb(dump, dump_one_session, LV_EVENT_CLICKED, s_hist_ids[i]);
+        lv_obj_t *dump_lab = lv_label_create(dump);
+        lv_label_set_text(dump_lab, "DUMP");
+        lv_obj_center(dump_lab);
+    }
+    free(sessions);
 }
 
 static void open_setup(lv_event_t *e)
@@ -1364,21 +1562,6 @@ static void open_setup(lv_event_t *e)
     (void)e;
     s_setup_from_settings = true;
     show_setup();
-}
-
-static void show_history(void)
-{
-    use_plain_screen(PAGE_HIST);
-    add_label(s_body, "History is logged to the SD card every 60 seconds.", COL_TEXT);
-    add_btn(s_body, "EXPORT CSV", export_csv, NULL);
-    sensor_reading_t sensors;
-    sensors_get(&sensors);
-    char line[160];
-    snprintf(line, sizeof(line), "Now: %.1f F  %.1f%% RH  light %d%% relative",
-             sensors.sht_valid ? sensors_c_to_f(sensors.temperature_c) : 0.0f,
-             sensors.sht_valid ? sensors.humidity_rh : 0.0f,
-             sensors.light_percent);
-    add_label(s_body, line, COL_MUTED);
 }
 
 static void manual_toggle(lv_event_t *e)

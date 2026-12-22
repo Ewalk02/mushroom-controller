@@ -29,6 +29,7 @@ typedef struct {
 void settings_init(void);
 settings_t settings_get(void);
 bool settings_save(const settings_t *settings);
+bool settings_save_quiet(const settings_t *settings);
 bool settings_flush(void);
 bool settings_set_wifi(const char *ssid, const char *password);
 bool settings_get_wifi_password(char *out, int out_len);

@@ -23,6 +23,7 @@ jobs:
         run: |
           gcc -I main tools/test_ota_host.c main/semver.c -o /tmp/test_ota_host
           /tmp/test_ota_host
+          python3 tools/test_ota_manifest.py
 
       - name: Confirm the application fits an 8 MB OTA slot
         run: |

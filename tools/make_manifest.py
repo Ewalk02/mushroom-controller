@@ -108,7 +108,8 @@ def main() -> None:
         "sig_alg": "ecdsa-p256-sha256",
         "signature": signature,
     }
-    Path(args.out).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    # Compact JSON keeps older controllers able to parse the signed manifest.
+    Path(args.out).write_text(json.dumps(manifest, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Wrote {args.out}")
 
 

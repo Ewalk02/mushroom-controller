@@ -35,26 +35,41 @@ void ota_sha256_hex(const uint8_t *data, size_t len, char out_hex[65])
     }
 }
 
-static int json_int(const char *json, const char *key, int fallback)
+static const char *json_value_after_key(const char *json, const char *key)
 {
     char pattern[48];
     snprintf(pattern, sizeof(pattern), "\"%s\":", key);
     const char *p = strstr(json, pattern);
     if (p == NULL) {
+        return NULL;
+    }
+    p += strlen(pattern);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+        p++;
+    }
+    return p;
+}
+
+static int json_int(const char *json, const char *key, int fallback)
+{
+    const char *p = json_value_after_key(json, key);
+    if (p == NULL) {
         return fallback;
     }
-    return atoi(p + strlen(pattern));
+    return atoi(p);
 }
 
 static void json_str(const char *json, const char *key, char *out, size_t len)
 {
-    char pattern[48];
-    snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
-    const char *p = strstr(json, pattern);
-    if (p == NULL || len == 0) {
+    if (out == NULL || len == 0) {
         return;
     }
-    p += strlen(pattern);
+    out[0] = '\0';
+    const char *p = json_value_after_key(json, key);
+    if (p == NULL || *p != '"') {
+        return;
+    }
+    p++;
     size_t i = 0;
     while (*p && *p != '"' && i + 1 < len) {
         if (*p == '\\' && p[1] == 'n') {

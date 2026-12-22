@@ -165,12 +165,19 @@ static bool json_bool_true(const char *json, const char *key)
 static bool json_quoted_after(const char *json, const char *key, char *out, size_t len)
 {
     char pattern[40];
-    snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
+    snprintf(pattern, sizeof(pattern), "\"%s\":", key);
     const char *p = strstr(json, pattern);
-    if (p == NULL) {
+    if (p == NULL || out == NULL || len == 0) {
         return false;
     }
     p += strlen(pattern);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+        p++;
+    }
+    if (*p != '"') {
+        return false;
+    }
+    p++;
     size_t i = 0;
     while (*p && *p != '"' && i + 1 < len) {
         out[i++] = *p++;
@@ -674,7 +681,12 @@ static void check_github(void)
     char reason[96] = {0};
     const bool parsed = ota_manifest_parse(manifest_json, &manifest);
     free(manifest_json);
-    if (!parsed || !ota_manifest_verify_signature(&manifest)) {
+    if (!parsed) {
+        set_status(OTA_STATE_FAILED, "Manifest could not be parsed");
+        persist_history("manifest-parse-failed");
+        return;
+    }
+    if (!ota_manifest_verify_signature(&manifest)) {
         set_status(OTA_STATE_FAILED, "Manifest signature rejected");
         persist_history("manifest-rejected");
         return;

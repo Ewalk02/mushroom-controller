@@ -1,9 +1,12 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #define PROFILE_BUILTIN 12
 #define PROFILE_MAX 20
+#define PROFILE_BACKUP_MAX 8
+#define PROFILE_BACKUP_NAME 24
 
 typedef struct {
     char id[16];
@@ -38,5 +41,10 @@ const profile_t *profiles_find(const char *id);
 bool profiles_is_user(int index);
 bool profiles_save(int index, const profile_t *profile);
 int profiles_create_user(void);
+bool profiles_delete(int index);
 bool profiles_restore(int index);
 bool profiles_save_custom(const profile_t *profile);
+int profiles_backup_count(int index);
+bool profiles_backup_name(int index, int backup, char *out, size_t out_len);
+bool profiles_backup_save(int index, const char *name);
+bool profiles_backup_restore(int index, int backup);

@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 
 #include "board_config.h"
+#include "light_cal.h"
 #include "bsp/esp32_p4_platform.h"
 #include "driver/sdmmc_host.h"
 #include "esp_crc.h"
@@ -159,6 +160,7 @@ bool storage_ensure_layout(void)
         "/sdcard/myco/logs/equipment",
         "/sdcard/myco/logs/faults",
         "/sdcard/myco/backups",
+        "/sdcard/myco/backups/profiles",
         "/sdcard/myco/exports",
         "/sdcard/myco/assets",
         "/sdcard/myco/update",
@@ -371,21 +373,18 @@ bool storage_read_text(const char *path, char *out, size_t out_len)
 
 bool storage_backup_calibration(void)
 {
+    const int full_scale = light_cal_full_scale();
     char body[320];
     snprintf(body, sizeof(body),
              "gpio=%d\nadc_bits=12\natten_db=12\nsamples=8\nraw_max=4095\n"
              "full_scale_raw=%d\nunits=relative_percent\nnot_lux=1\n",
-             (int)BOARD_GPIO_LIGHT, BOARD_LIGHT_ADC_FULL_SCALE);
+             (int)BOARD_GPIO_LIGHT, full_scale);
 
     int32_t stored = 0;
-    if (!storage_nvs_get_i32("light_fs", &stored)) {
-        if (!storage_nvs_set_i32("light_fs", BOARD_LIGHT_ADC_FULL_SCALE)) {
+    if (!storage_nvs_get_i32("light_fs", &stored) || stored != full_scale) {
+        if (!storage_nvs_set_i32("light_fs", full_scale)) {
             ESP_LOGW(TAG, "Could not persist photoresistor full-scale count");
         }
-    } else if (stored != BOARD_LIGHT_ADC_FULL_SCALE) {
-        ESP_LOGW(TAG,
-                 "Stored light full-scale %ld differs from compiled %d. Keeping compiled calibration.",
-                 (long)stored, BOARD_LIGHT_ADC_FULL_SCALE);
     }
 
     if (!s_sd_mounted) {

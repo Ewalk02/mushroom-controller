@@ -34,4 +34,7 @@ void light_cal_init(void);
 light_cal_info_t light_cal_info(void);
 int light_cal_clamp_raw(int raw);
 int light_cal_raw_to_percent(int raw);
+int light_cal_full_scale(void);
+bool light_cal_set_full_scale(int raw);
+bool light_cal_reset_default(void);
 bool light_cal_backup(void);

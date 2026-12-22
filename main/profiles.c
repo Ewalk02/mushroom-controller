@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -12,6 +14,7 @@
 static const char *TAG = "profiles";
 static EXT_RAM_BSS_ATTR profile_t s_profiles[PROFILE_MAX];
 static int s_count;
+static void profiles_backup_clear_id(const char *id);
 
 static void fill(profile_t *p, const char *id, const char *name, const char *sci,
                  const char *category, const char *notes,
@@ -422,6 +425,35 @@ int profiles_create_user(void)
     return index;
 }
 
+bool profiles_delete(int index)
+{
+    if (!profiles_is_user(index)) {
+        return false;
+    }
+
+    char id[16];
+    strncpy(id, s_profiles[index].id, sizeof(id) - 1);
+    id[sizeof(id) - 1] = '\0';
+
+    char key[16];
+    nvs_key(id, key, sizeof(key));
+    storage_nvs_erase_key(key);
+    if (storage_sd_mounted()) {
+        char path[80];
+        sd_path(id, path, sizeof(path));
+        unlink(path);
+    }
+
+    for (int i = index; i < s_count - 1; i++) {
+        s_profiles[i] = s_profiles[i + 1];
+    }
+    s_count--;
+    persist_user_ids();
+    profiles_backup_clear_id(id);
+    ESP_LOGI(TAG, "Deleted user profile %s", id);
+    return true;
+}
+
 bool profiles_restore(int index)
 {
     if (index < 0 || index >= s_count) {
@@ -443,6 +475,163 @@ bool profiles_restore(int index)
     fill(&user, s_profiles[index].id, "New Profile", "User profile", "Custom",
          "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
     return profiles_save(index, &user);
+}
+
+static unsigned profile_hash(const char *id)
+{
+    unsigned hash = 2166136261u;
+    if (id == NULL) {
+        return hash;
+    }
+    while (*id) {
+        hash ^= (unsigned char)*id++;
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+static void backup_nvs_key(const char *id, int slot, char *out, size_t len)
+{
+    snprintf(out, len, "b%04x_%d", profile_hash(id) & 0xffff, slot);
+}
+
+static void backup_sd_dir(const char *id, char *out, size_t len)
+{
+    snprintf(out, len, "/sdcard/myco/backups/profiles/%s", id);
+}
+
+static void backup_sd_path(const char *id, int slot, char *out, size_t len)
+{
+    snprintf(out, len, "/sdcard/myco/backups/profiles/%s/%d.json", id, slot);
+}
+
+static bool backup_read_slot(const char *id, int slot, char *name, size_t name_len, profile_t *profile)
+{
+    char json[640];
+    json[0] = '\0';
+    if (storage_sd_mounted()) {
+        char path[96];
+        backup_sd_path(id, slot, path, sizeof(path));
+        storage_read_text(path, json, sizeof(json));
+    }
+    if (json[0] == '\0') {
+        char key[16];
+        backup_nvs_key(id, slot, key, sizeof(key));
+        storage_nvs_get_str(key, json, sizeof(json));
+    }
+    if (json[0] == '\0') {
+        return false;
+    }
+    if (name && name_len) {
+        if (!json_str(json, "backup", name, name_len)) {
+            snprintf(name, name_len, "Backup %d", slot + 1);
+        }
+    }
+    if (profile) {
+        if (!from_json(json, profile)) {
+            return false;
+        }
+        strncpy(profile->id, id, sizeof(profile->id) - 1);
+        clamp_profile(profile);
+    }
+    return true;
+}
+
+static bool backup_write_slot(const char *id, int slot, const char *name, const profile_t *profile)
+{
+    char json[640];
+    char body[512];
+    to_json(profile, body, sizeof(body));
+    char clean[PROFILE_BACKUP_NAME];
+    strncpy(clean, name && name[0] ? name : "Backup", sizeof(clean) - 1);
+    clean[sizeof(clean) - 1] = '\0';
+    sanitize(clean);
+    snprintf(json, sizeof(json), "{\"backup\":\"%s\",%s", clean, body + 1);
+
+    bool ok = false;
+    if (storage_sd_mounted()) {
+        mkdir("/sdcard/myco/backups/profiles", 0775);
+        char dir[96];
+        backup_sd_dir(id, dir, sizeof(dir));
+        mkdir(dir, 0775);
+        char path[96];
+        backup_sd_path(id, slot, path, sizeof(path));
+        ok = storage_write_atomic(path, json);
+    }
+    char key[16];
+    backup_nvs_key(id, slot, key, sizeof(key));
+    if (storage_nvs_set_str(key, json)) {
+        ok = true;
+    }
+    return ok;
+}
+
+static void profiles_backup_clear_id(const char *id)
+{
+    if (id == NULL) {
+        return;
+    }
+    for (int slot = 0; slot < PROFILE_BACKUP_MAX; slot++) {
+        char key[16];
+        backup_nvs_key(id, slot, key, sizeof(key));
+        storage_nvs_erase_key(key);
+        if (storage_sd_mounted()) {
+            char path[96];
+            backup_sd_path(id, slot, path, sizeof(path));
+            unlink(path);
+        }
+    }
+}
+
+int profiles_backup_count(int index)
+{
+    const profile_t *profile = profiles_get(index);
+    if (profile == NULL) {
+        return 0;
+    }
+    int count = 0;
+    for (int slot = 0; slot < PROFILE_BACKUP_MAX; slot++) {
+        if (!backup_read_slot(profile->id, slot, NULL, 0, NULL)) {
+            break;
+        }
+        count++;
+    }
+    return count;
+}
+
+bool profiles_backup_name(int index, int backup, char *out, size_t out_len)
+{
+    const profile_t *profile = profiles_get(index);
+    if (profile == NULL || out == NULL || out_len == 0) {
+        return false;
+    }
+    return backup_read_slot(profile->id, backup, out, out_len, NULL);
+}
+
+bool profiles_backup_save(int index, const char *name)
+{
+    const profile_t *profile = profiles_get(index);
+    if (profile == NULL) {
+        return false;
+    }
+    const int count = profiles_backup_count(index);
+    if (count >= PROFILE_BACKUP_MAX) {
+        return false;
+    }
+    return backup_write_slot(profile->id, count, name, profile);
+}
+
+bool profiles_backup_restore(int index, int backup)
+{
+    const profile_t *profile = profiles_get(index);
+    if (profile == NULL) {
+        return false;
+    }
+    profile_t restored;
+    if (!backup_read_slot(profile->id, backup, NULL, 0, &restored)) {
+        return false;
+    }
+    return profiles_save(index, &restored);
 }
 
 bool profiles_save_custom(const profile_t *profile)

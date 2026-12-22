@@ -64,6 +64,15 @@ static int s_profile_index;
 static bool s_grow_detail;
 static bool s_grow_edit;
 static bool s_settings_restore;
+static bool s_settings_restore_list;
+static bool s_settings_light_cal;
+static bool s_grow_backup;
+static int s_restore_index;
+static int s_restore_backup;
+static lv_obj_t *s_backup_name;
+static lv_obj_t *s_cal_live;
+static lv_obj_t *s_cal_scale;
+static int s_cal_edit_scale;
 static bool s_hist_detail;
 static char s_hist_id[24];
 static char s_hist_ids[LOGGER_SESSION_MAX][24];
@@ -77,6 +86,13 @@ static bool s_ota_progress;
 static bool s_ota_from_sd;
 static lv_obj_t *s_ota_overlay;
 static lv_obj_t *s_ota_progress_lab;
+static lv_obj_t *s_ota_progress_bar;
+static lv_obj_t *s_ota_progress_pct;
+static lv_obj_t *s_confirm_overlay;
+static lv_obj_t *s_confirm_btn;
+static lv_timer_t *s_confirm_arm_timer;
+static int s_confirm_action;
+static int s_confirm_index;
 static bool s_nav_before_kb;
 static profile_t s_edit_profile;
 static lv_obj_t *s_edit_name;
@@ -128,6 +144,8 @@ static lv_obj_t *s_pause_icon;
 
 static void show_home(void);
 static void show_grow(void);
+static void show_grow_backup(void);
+static void open_backup(lv_event_t *e);
 static void show_manual(void);
 static void show_settings(void);
 static void show_setup(void);
@@ -136,6 +154,10 @@ static void hide_ota_overlay(void);
 static void show_ota_prompt(void);
 static void show_ota_notes(bool from_prompt);
 static void show_firmware_settings(void);
+static void hide_confirm_overlay(void);
+static void request_install_update(void);
+static void request_delete_profile(lv_event_t *e);
+static lv_obj_t *settings_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *user, uint32_t bg);
 
 static void clear_home_refs(void)
 {
@@ -177,6 +199,10 @@ static void clear_body(void)
 {
     clear_home_refs();
     s_connect_label = NULL;
+    s_ota_progress_lab = NULL;
+    s_ota_progress_bar = NULL;
+    s_ota_progress_pct = NULL;
+    hide_confirm_overlay();
     if (s_body) {
         lv_obj_clean(s_body);
     }
@@ -208,7 +234,7 @@ static lv_obj_t *add_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, v
 }
 
 static void nav_home(lv_event_t *e) { (void)e; show_home(); }
-static void nav_grow(lv_event_t *e) { (void)e; s_grow_detail = false; s_grow_edit = false; show_grow(); }
+static void nav_grow(lv_event_t *e) { (void)e; s_grow_detail = false; s_grow_edit = false; s_grow_backup = false; show_grow(); }
 static void nav_hist(lv_event_t *e)
 {
     (void)e;
@@ -221,6 +247,10 @@ static void nav_set(lv_event_t *e)
 {
     (void)e;
     s_settings_restore = false;
+    s_settings_restore_list = false;
+    s_settings_light_cal = false;
+    s_cal_live = NULL;
+    s_cal_scale = NULL;
     s_settings_fw = false;
     s_settings_fw_notes = false;
     show_settings();
@@ -1071,8 +1101,12 @@ static void show_grow_detail(void)
     lv_obj_set_width(notes_body, 640);
     lv_label_set_long_mode(notes_body, LV_LABEL_LONG_WRAP);
 
-    grow_action_btn(s_body, 12, 380, 150, 38, "Back", 0x1A3320, back_to_grid);
-    grow_action_btn(s_body, 174, 380, 150, 38, "Edit", 0x1A4A28, open_edit);
+    grow_action_btn(s_body, 12, 380, 100, 38, "Back", 0x1A3320, back_to_grid);
+    grow_action_btn(s_body, 118, 380, 100, 38, "Edit", 0x1A4A28, open_edit);
+    grow_action_btn(s_body, 224, 380, 150, 38, "Save Backup", 0x1A4A28, open_backup);
+    if (profiles_is_user(s_profile_index)) {
+        grow_action_btn(s_body, 380, 380, 110, 38, "Delete", 0x6B2424, request_delete_profile);
+    }
     grow_action_btn(s_body, 548, 380, 240, 38, "Start Grow", 0x1F7A34, start_selected);
 }
 
@@ -1354,6 +1388,70 @@ static void show_grow_active(const grow_session_t *grow)
     grow_action_btn(s_body, 408, 276, 380, 64, "Stop Grow", 0x6B2424, stop_grow);
 }
 
+static void cancel_backup(lv_event_t *e)
+{
+    (void)e;
+    s_grow_backup = false;
+    s_grow_detail = true;
+    show_grow();
+}
+
+static void save_backup_now(lv_event_t *e)
+{
+    (void)e;
+    const char *name = s_backup_name ? lv_textarea_get_text(s_backup_name) : "";
+    if (name == NULL || name[0] == '\0') {
+        name = "Backup";
+    }
+    if (profiles_backup_save(s_profile_index, name)) {
+        s_grow_backup = false;
+        s_grow_detail = true;
+        show_grow();
+    }
+}
+
+static void open_backup(lv_event_t *e)
+{
+    (void)e;
+    s_grow_backup = true;
+    s_grow_edit = false;
+    s_grow_detail = true;
+    show_grow();
+}
+
+static void show_grow_backup(void)
+{
+    const profile_t *profile = profiles_get(s_profile_index);
+    if (profile == NULL) {
+        s_grow_backup = false;
+        show_grow_grid();
+        return;
+    }
+
+    lv_obj_t *title = plain_label(s_body, "Save Profile Backup", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_set_pos(title, 16, 12);
+    lv_obj_t *hint = plain_label(s_body, "Name this backup so you can restore it later.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_pos(hint, 16, 42);
+
+    lv_obj_t *card = glass_card(s_body, 16, 72, 768, 120);
+    lv_obj_t *label = plain_label(card, profile->name, COL_ON, &lv_font_montserrat_16);
+    lv_obj_set_pos(label, 0, 0);
+    s_backup_name = lv_textarea_create(card);
+    lv_obj_set_pos(s_backup_name, 0, 36);
+    lv_obj_set_size(s_backup_name, 740, 56);
+    lv_textarea_set_one_line(s_backup_name, true);
+    lv_textarea_set_max_length(s_backup_name, PROFILE_BACKUP_NAME - 1);
+    lv_textarea_set_placeholder_text(s_backup_name, "Backup name");
+    lv_textarea_set_text(s_backup_name, profile->name);
+    lv_obj_add_event_cb(s_backup_name, edit_text_focused, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(s_backup_name, keyboard_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(s_backup_name, keyboard_done, LV_EVENT_CANCEL, NULL);
+
+    grow_action_btn(s_body, 16, 220, 180, 44, "Cancel", 0x1A3320, cancel_backup);
+    grow_action_btn(s_body, 212, 220, 220, 44, "Save Backup", 0x1F7A34, save_backup_now);
+}
+
 static void show_grow(void)
 {
     use_forest_screen(PAGE_GROW);
@@ -1364,7 +1462,9 @@ static void show_grow(void)
         show_grow_active(&grow);
         return;
     }
-    if (s_grow_edit) {
+    if (s_grow_backup) {
+        show_grow_backup();
+    } else if (s_grow_edit) {
         show_grow_edit();
     } else if (s_grow_detail) {
         show_grow_detail();
@@ -1693,9 +1793,49 @@ static void show_manual(void)
     refresh_manual();
 }
 
-static void toggle_circ2(lv_event_t *e)
+enum {
+    CONFIRM_NONE = 0,
+    CONFIRM_FACTORY,
+    CONFIRM_BACKUP,
+    CONFIRM_CIRC2,
+    CONFIRM_RESTORE,
+    CONFIRM_SKIP,
+    CONFIRM_AUTOCHECK,
+    CONFIRM_REMIND,
+    CONFIRM_INSTALL,
+    CONFIRM_INSTALL_SD,
+    CONFIRM_DELETE_PROFILE,
+    CONFIRM_RESTORE_BACKUP,
+    CONFIRM_LIGHT_CAL,
+    CONFIRM_LIGHT_RESET,
+};
+
+static void hide_confirm_overlay(void)
 {
-    (void)e;
+    if (s_confirm_arm_timer) {
+        lv_timer_delete(s_confirm_arm_timer);
+        s_confirm_arm_timer = NULL;
+    }
+    if (s_confirm_overlay) {
+        lv_obj_delete(s_confirm_overlay);
+        s_confirm_overlay = NULL;
+    }
+    s_confirm_btn = NULL;
+    s_confirm_action = CONFIRM_NONE;
+}
+
+static void arm_confirm_button(lv_timer_t *timer)
+{
+    (void)timer;
+    s_confirm_arm_timer = NULL;
+    if (s_confirm_btn) {
+        lv_obj_clear_state(s_confirm_btn, LV_STATE_DISABLED);
+        lv_obj_add_flag(s_confirm_btn, LV_OBJ_FLAG_CLICKABLE);
+    }
+}
+
+static void apply_circ2_toggle(void)
+{
     settings_t settings = settings_get();
     settings.circ2_installed = !settings.circ2_installed;
     settings_save(&settings);
@@ -1703,19 +1843,175 @@ static void toggle_circ2(lv_event_t *e)
     show_settings();
 }
 
-static void backup_now(lv_event_t *e)
+static void apply_backup(void)
 {
-    (void)e;
     light_cal_backup();
     settings_t settings = settings_get();
     settings_save(&settings);
+    show_settings();
+}
+
+static void apply_factory_reset(void)
+{
+    settings_factory_reset();
+    show_settings();
+}
+
+static void confirm_cancel(lv_event_t *e)
+{
+    (void)e;
+    hide_confirm_overlay();
+}
+
+static void confirm_accept(lv_event_t *e)
+{
+    (void)e;
+    const int action = s_confirm_action;
+    const int index = s_confirm_index;
+    hide_confirm_overlay();
+    switch (action) {
+    case CONFIRM_FACTORY:
+        apply_factory_reset();
+        break;
+    case CONFIRM_BACKUP:
+        apply_backup();
+        break;
+    case CONFIRM_CIRC2:
+        apply_circ2_toggle();
+        break;
+    case CONFIRM_RESTORE:
+        profiles_restore(index);
+        s_settings_restore = true;
+        s_settings_restore_list = true;
+        show_settings();
+        break;
+    case CONFIRM_RESTORE_BACKUP:
+        profiles_backup_restore(s_restore_index, index);
+        s_settings_restore = true;
+        s_settings_restore_list = true;
+        show_settings();
+        break;
+    case CONFIRM_LIGHT_CAL:
+        light_cal_set_full_scale(s_cal_edit_scale);
+        s_settings_light_cal = true;
+        show_settings();
+        break;
+    case CONFIRM_LIGHT_RESET:
+        light_cal_reset_default();
+        s_cal_edit_scale = light_cal_full_scale();
+        s_settings_light_cal = true;
+        show_settings();
+        break;
+    case CONFIRM_SKIP:
+        ota_mgr_skip_version();
+        hide_ota_overlay();
+        if (s_settings_fw) {
+            show_settings();
+        }
+        break;
+    case CONFIRM_AUTOCHECK: {
+        const ota_status_t ota = ota_mgr_status();
+        ota_mgr_set_auto_check(!ota.auto_check);
+        show_settings();
+        break;
+    }
+    case CONFIRM_REMIND:
+        ota_mgr_remind_later();
+        hide_ota_overlay();
+        if (s_settings_fw) {
+            show_settings();
+        }
+        break;
+    case CONFIRM_INSTALL:
+        s_ota_from_sd = false;
+        request_install_update();
+        break;
+    case CONFIRM_INSTALL_SD:
+        s_ota_from_sd = true;
+        request_install_update();
+        break;
+    case CONFIRM_DELETE_PROFILE:
+        if (profiles_delete(index)) {
+            if (s_profile_index >= profiles_count()) {
+                s_profile_index = profiles_count() - 1;
+            }
+            s_grow_detail = false;
+            s_grow_edit = false;
+            show_grow();
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void show_confirm_overlay(int action, int index, const char *title, const char *message)
+{
+    hide_confirm_overlay();
+    s_confirm_action = action;
+    s_confirm_index = index;
+    s_confirm_overlay = lv_obj_create(s_root);
+    lv_obj_set_size(s_confirm_overlay, 560, 280);
+    lv_obj_center(s_confirm_overlay);
+    lv_obj_set_style_bg_color(s_confirm_overlay, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(s_confirm_overlay, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(s_confirm_overlay, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(s_confirm_overlay, 2, 0);
+    lv_obj_set_style_radius(s_confirm_overlay, 16, 0);
+    lv_obj_set_style_pad_all(s_confirm_overlay, 16, 0);
+    lv_obj_set_flex_flow(s_confirm_overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_confirm_overlay, 10, 0);
+    lv_obj_add_flag(s_confirm_overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(s_confirm_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    plain_label(s_confirm_overlay, title, COL_GOLD, &lv_font_montserrat_20);
+    lv_obj_t *msg = plain_label(s_confirm_overlay, message, COL_TEXT, &lv_font_montserrat_14);
+    lv_obj_set_width(msg, lv_pct(100));
+    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+
+    s_confirm_btn = settings_btn(s_confirm_overlay, "CONFIRM", confirm_accept, NULL, 0x1F7A34);
+    lv_obj_add_state(s_confirm_btn, LV_STATE_DISABLED);
+    lv_obj_clear_flag(s_confirm_btn, LV_OBJ_FLAG_CLICKABLE);
+    settings_btn(s_confirm_overlay, "CANCEL", confirm_cancel, NULL, 0x1A3320);
+    s_confirm_arm_timer = lv_timer_create(arm_confirm_button, 900, NULL);
+    lv_timer_set_repeat_count(s_confirm_arm_timer, 1);
+}
+
+static void request_delete_profile(lv_event_t *e)
+{
+    (void)e;
+    const profile_t *profile = profiles_get(s_profile_index);
+    if (profile == NULL || !profiles_is_user(s_profile_index)) {
+        return;
+    }
+    char message[128];
+    snprintf(message, sizeof(message), "Delete user profile %s? This cannot be undone.",
+             profile->name[0] ? profile->name : "this profile");
+    show_confirm_overlay(CONFIRM_DELETE_PROFILE, s_profile_index, "Confirm Profile Delete", message);
+}
+
+static void toggle_circ2(lv_event_t *e)
+{
+    (void)e;
+    const settings_t settings = settings_get();
+    show_confirm_overlay(CONFIRM_CIRC2, 0, "Confirm Circ Fan 2",
+                         settings.circ2_installed
+                             ? "Mark Circ Fan 2 as not installed? The controller will stop using that output."
+                             : "Mark Circ Fan 2 as installed? The controller will allow that output to run.");
+}
+
+static void backup_now(lv_event_t *e)
+{
+    (void)e;
+    show_confirm_overlay(CONFIRM_BACKUP, 0, "Confirm Backup",
+                         "Save the current settings and photoresistor calibration to backup storage?");
 }
 
 static void factory_reset(lv_event_t *e)
 {
     (void)e;
-    settings_factory_reset();
-    show_settings();
+    show_confirm_overlay(CONFIRM_FACTORY, 0, "Confirm Factory Reset",
+                         "Restore default chamber settings and clear Wi-Fi? Photoresistor calibration is kept.");
 }
 
 static void open_restore_profiles(lv_event_t *e)
@@ -1728,15 +2024,43 @@ static void open_restore_profiles(lv_event_t *e)
 static void back_from_restore(lv_event_t *e)
 {
     (void)e;
+    if (s_settings_restore_list) {
+        s_settings_restore_list = false;
+        show_settings();
+        return;
+    }
     s_settings_restore = false;
     show_settings();
 }
 
 static void restore_one_profile(lv_event_t *e)
 {
-    const int index = (int)(intptr_t)lv_event_get_user_data(e);
-    profiles_restore(index);
+    s_restore_index = (int)(intptr_t)lv_event_get_user_data(e);
+    s_settings_restore_list = true;
     show_settings();
+}
+
+static void restore_default_profile(lv_event_t *e)
+{
+    (void)e;
+    const profile_t *profile = profiles_get(s_restore_index);
+    char message[128];
+    snprintf(message, sizeof(message), "Restore %s to the default profile?",
+             profile && profile->name[0] ? profile->name : "this profile");
+    show_confirm_overlay(CONFIRM_RESTORE, s_restore_index, "Confirm Default Restore", message);
+}
+
+static void restore_named_backup(lv_event_t *e)
+{
+    const int backup = (int)(intptr_t)lv_event_get_user_data(e);
+    char name[PROFILE_BACKUP_NAME];
+    if (!profiles_backup_name(s_restore_index, backup, name, sizeof(name))) {
+        strncpy(name, "this backup", sizeof(name) - 1);
+    }
+    char message[128];
+    snprintf(message, sizeof(message), "Restore the saved backup \"%s\"?", name);
+    s_restore_backup = backup;
+    show_confirm_overlay(CONFIRM_RESTORE_BACKUP, backup, "Confirm Backup Restore", message);
 }
 
 static void use_settings_screen(void)
@@ -1807,11 +2131,55 @@ static lv_obj_t *settings_tile(lv_obj_t *parent, const char *icon, const char *t
     return tile;
 }
 
+static void show_restore_choices(void)
+{
+    const profile_t *profile = profiles_get(s_restore_index);
+    lv_obj_t *title = plain_label(s_body, "Restore Profile", COL_TEXT, &lv_font_montserrat_20);
+    (void)title;
+    char hint_text[80];
+    snprintf(hint_text, sizeof(hint_text), "Choose default profile or a saved backup for %s.",
+             profile && profile->name[0] ? profile->name : "this profile");
+    lv_obj_t *hint = plain_label(s_body, hint_text, COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+    settings_btn(s_body, "BACK", back_from_restore, NULL, 0x1A3320);
+
+    lv_obj_t *def = settings_card(s_body, 64);
+    lv_obj_add_flag(def, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(def, restore_default_profile, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *def_name = plain_label(def, "Default profile", COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_align(def_name, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_t *def_note = plain_label(def, "Factory or original starting values", COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_align(def_note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_t *def_act = plain_label(def, "RESTORE", COL_ON, &lv_font_montserrat_12);
+    lv_obj_align(def_act, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    const int count = profiles_backup_count(s_restore_index);
+    if (count == 0) {
+        lv_obj_t *empty = settings_card(s_body, 56);
+        plain_label(empty, "No named backups have been saved for this profile.", COL_MUTED, &lv_font_montserrat_12);
+    }
+    for (int i = 0; i < count; i++) {
+        char name[PROFILE_BACKUP_NAME];
+        profiles_backup_name(s_restore_index, i, name, sizeof(name));
+        lv_obj_t *card = settings_card(s_body, 64);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(card, restore_named_backup, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *lab = plain_label(card, name, COL_TEXT, &lv_font_montserrat_16);
+        lv_obj_align(lab, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_t *act = plain_label(card, "RESTORE", COL_ON, &lv_font_montserrat_12);
+        lv_obj_align(act, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+}
+
 static void show_restore_profiles(void)
 {
+    if (s_settings_restore_list) {
+        show_restore_choices();
+        return;
+    }
     lv_obj_t *title = plain_label(s_body, "Restore Profiles", COL_TEXT, &lv_font_montserrat_20);
     (void)title;
-    lv_obj_t *hint = plain_label(s_body, "Return a species profile to its saved default values.",
+    lv_obj_t *hint = plain_label(s_body, "Choose a profile, then restore the default or a named backup.",
                                  COL_MUTED, &lv_font_montserrat_12);
     lv_obj_set_width(hint, lv_pct(100));
     settings_btn(s_body, "BACK", back_from_restore, NULL, 0x1A3320);
@@ -1824,9 +2192,109 @@ static void show_restore_profiles(void)
         lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, 0);
         lv_obj_t *sci = plain_label(card, profile->scientific, COL_MUTED, &lv_font_montserrat_12);
         lv_obj_align(sci, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-        lv_obj_t *action = plain_label(card, "RESTORE", COL_ON, &lv_font_montserrat_12);
+        lv_obj_t *action = plain_label(card, "OPEN", COL_ON, &lv_font_montserrat_12);
         lv_obj_align(action, LV_ALIGN_RIGHT_MID, 0, 0);
     }
+}
+
+static void refresh_light_cal(void)
+{
+    if (!s_settings_light_cal) {
+        return;
+    }
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
+    if (s_cal_live) {
+        lv_label_set_text_fmt(s_cal_live, "Live sensor  raw %d    %d%%",
+                              sensors.light_raw, light_cal_raw_to_percent(sensors.light_raw));
+    }
+    if (s_cal_scale) {
+        lv_label_set_text_fmt(s_cal_scale, "100%% light = ADC %d", s_cal_edit_scale);
+    }
+}
+
+static void back_from_light_cal(lv_event_t *e)
+{
+    (void)e;
+    s_settings_light_cal = false;
+    s_cal_live = NULL;
+    s_cal_scale = NULL;
+    show_settings();
+}
+
+static void open_light_cal(lv_event_t *e)
+{
+    (void)e;
+    s_settings_light_cal = true;
+    s_cal_edit_scale = light_cal_full_scale();
+    show_settings();
+}
+
+static void cal_nudge(lv_event_t *e)
+{
+    const int delta = (int)(intptr_t)lv_event_get_user_data(e);
+    s_cal_edit_scale += delta;
+    if (s_cal_edit_scale < 200) {
+        s_cal_edit_scale = 200;
+    }
+    if (s_cal_edit_scale > 4095) {
+        s_cal_edit_scale = 4095;
+    }
+    refresh_light_cal();
+}
+
+static void cal_use_current(lv_event_t *e)
+{
+    (void)e;
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
+    if (sensors.light_raw > 0) {
+        s_cal_edit_scale = sensors.light_raw;
+        refresh_light_cal();
+    }
+}
+
+static void cal_save(lv_event_t *e)
+{
+    (void)e;
+    char message[96];
+    snprintf(message, sizeof(message), "Set 100%% light to ADC %d?", s_cal_edit_scale);
+    show_confirm_overlay(CONFIRM_LIGHT_CAL, 0, "Confirm Light Calibration", message);
+}
+
+static void cal_reset(lv_event_t *e)
+{
+    (void)e;
+    show_confirm_overlay(CONFIRM_LIGHT_RESET, 0, "Reset Light Calibration",
+                         "Restore the factory 100% light value of 3358?");
+}
+
+static void show_light_cal(void)
+{
+    plain_label(s_body, "Light Calibration", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *hint = plain_label(s_body,
+                                 "Set the sensor reading that should display as 100% light.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+
+    lv_obj_t *card = settings_card(s_body, 110);
+    s_cal_live = plain_label(card, "Live sensor", COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_align(s_cal_live, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_cal_scale = plain_label(card, "100% light", COL_ON, &lv_font_montserrat_18);
+    lv_obj_align(s_cal_scale, LV_ALIGN_LEFT_MID, 0, 8);
+    lv_obj_t *note = plain_label(card, "Shine the brightest normal light on the sensor, then capture it or nudge the value.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(note, lv_pct(100));
+    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+    lv_obj_align(note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    settings_btn(s_body, "USE CURRENT LIGHT AS 100%", cal_use_current, NULL, 0x1F7A34);
+    settings_btn(s_body, "LOWER 100% VALUE", cal_nudge, (void *)(intptr_t)-10, 0x1A3320);
+    settings_btn(s_body, "RAISE 100% VALUE", cal_nudge, (void *)(intptr_t)10, 0x1A3320);
+    settings_btn(s_body, "SAVE CALIBRATION", cal_save, NULL, 0x1F7A34);
+    settings_btn(s_body, "RESET TO FACTORY 3358", cal_reset, NULL, 0x1A3320);
+    settings_btn(s_body, "BACK", back_from_light_cal, NULL, 0x1A3320);
+    refresh_light_cal();
 }
 
 static void hide_ota_overlay(void)
@@ -1885,16 +2353,49 @@ static void show_ota_prompt(void)
 
 static void begin_approved_install(void)
 {
+    const ota_status_t ota = ota_mgr_status();
     hide_ota_overlay();
+    hide_confirm_overlay();
     s_ota_grow_confirm = false;
     s_ota_progress = true;
-    use_settings_screen();
+    use_forest_screen(PAGE_SET);
     set_nav_visible(false);
-    plain_label(s_body, "Installing firmware update", COL_TEXT, &lv_font_montserrat_20);
-    lv_obj_t *warn = settings_card(s_body, 88);
-    plain_label(warn, "Outputs stay OFF. Do not remove power.", COL_GOLD, &lv_font_montserrat_16);
-    s_ota_progress_lab = plain_label(warn, "Starting...", COL_MUTED, &lv_font_montserrat_14);
-    lv_obj_align(s_ota_progress_lab, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    lv_obj_t *title = plain_label(s_body, "Installing Firmware", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_set_pos(title, 24, 28);
+    lv_obj_t *sub = plain_label(s_body, s_ota_from_sd ? "Installing the signed update from microSD."
+                                                     : "Downloading and verifying the signed GitHub release.",
+                                COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_pos(sub, 24, 58);
+
+    lv_obj_t *card = glass_card(s_body, 80, 100, 640, 250);
+    char versions[80];
+    snprintf(versions, sizeof(versions), "v%s   →   v%s",
+             ota.installed_version[0] ? ota.installed_version : FW_VERSION,
+             ota.available_version[0] ? ota.available_version : "update");
+    lv_obj_t *ver = plain_label(card, versions, COL_ON, &lv_font_montserrat_18);
+    lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, 8);
+
+    s_ota_progress_lab = plain_label(card, "Preparing update", COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_align(s_ota_progress_lab, LV_ALIGN_TOP_MID, 0, 52);
+
+    s_ota_progress_bar = lv_bar_create(card);
+    lv_obj_set_size(s_ota_progress_bar, 560, 18);
+    lv_obj_align(s_ota_progress_bar, LV_ALIGN_CENTER, 0, 10);
+    lv_bar_set_range(s_ota_progress_bar, 0, 100);
+    lv_bar_set_value(s_ota_progress_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s_ota_progress_bar, lv_color_hex(0x12301A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_ota_progress_bar, LV_OPA_80, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_ota_progress_bar, 9, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ota_progress_bar, lv_color_hex(COL_ON), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_ota_progress_bar, 9, LV_PART_INDICATOR);
+
+    s_ota_progress_pct = plain_label(card, "0%", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_align(s_ota_progress_pct, LV_ALIGN_BOTTOM_MID, 0, -36);
+
+    lv_obj_t *warn = plain_label(card, "Outputs stay OFF. Do not remove power.", COL_GOLD, &lv_font_montserrat_14);
+    lv_obj_align(warn, LV_ALIGN_BOTTOM_MID, 0, -8);
+
     if (s_ota_from_sd) {
         ota_mgr_install_from_sd();
     } else {
@@ -1918,7 +2419,6 @@ static void ota_cancel_grow(lv_event_t *e)
 
 static void request_install_update(void)
 {
-    s_ota_from_sd = false;
     if (grow_is_controlling() || grow_get().run == GROW_PAUSED) {
         s_ota_grow_confirm = true;
         hide_ota_overlay();
@@ -1926,7 +2426,9 @@ static void request_install_update(void)
         plain_label(s_body, "A grow is active", COL_GOLD, &lv_font_montserrat_20);
         lv_obj_t *card = settings_card(s_body, 96);
         lv_obj_t *msg = plain_label(card,
-                                    "Environmental controls will pause briefly while the controller saves the grow, turns outputs OFF, and installs the update.",
+                                    s_ota_from_sd
+                                        ? "Environmental controls will pause briefly while the controller saves the grow, turns outputs OFF, and installs the SD update."
+                                        : "Environmental controls will pause briefly while the controller saves the grow, turns outputs OFF, and installs the update.",
                                     COL_TEXT, &lv_font_montserrat_14);
         lv_obj_set_width(msg, lv_pct(100));
         lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
@@ -1940,21 +2442,25 @@ static void request_install_update(void)
 static void ota_prompt_install(lv_event_t *e)
 {
     (void)e;
-    request_install_update();
+    const ota_status_t ota = ota_mgr_status();
+    char message[128];
+    snprintf(message, sizeof(message), "Install firmware v%s now? Outputs will turn OFF during the update.",
+             ota.available_version[0] ? ota.available_version : "the new release");
+    show_confirm_overlay(CONFIRM_INSTALL, 0, "Confirm Firmware Update", message);
 }
 
 static void ota_prompt_later(lv_event_t *e)
 {
     (void)e;
-    ota_mgr_remind_later();
-    hide_ota_overlay();
+    show_confirm_overlay(CONFIRM_REMIND, 0, "Remind Me Later",
+                         "Hide this update prompt and check again later?");
 }
 
 static void ota_prompt_skip(lv_event_t *e)
 {
     (void)e;
-    ota_mgr_skip_version();
-    hide_ota_overlay();
+    show_confirm_overlay(CONFIRM_SKIP, 0, "Skip This Version",
+                         "Skip this firmware version until a newer release is published?");
 }
 
 static void back_from_fw_notes(lv_event_t *e)
@@ -2020,21 +2526,25 @@ static void fw_check_now(lv_event_t *e)
 static void fw_install_now(lv_event_t *e)
 {
     (void)e;
-    request_install_update();
+    const ota_status_t ota = ota_mgr_status();
+    char message[128];
+    snprintf(message, sizeof(message), "Install firmware v%s now? Outputs will turn OFF during the update.",
+             ota.available_version[0] ? ota.available_version : "the new release");
+    show_confirm_overlay(CONFIRM_INSTALL, 0, "Confirm Firmware Update", message);
 }
 
 static void fw_remind_now(lv_event_t *e)
 {
     (void)e;
-    ota_mgr_remind_later();
-    show_settings();
+    show_confirm_overlay(CONFIRM_REMIND, 0, "Remind Me Later",
+                         "Hide this update prompt and check again later?");
 }
 
 static void fw_skip_now(lv_event_t *e)
 {
     (void)e;
-    ota_mgr_skip_version();
-    show_settings();
+    show_confirm_overlay(CONFIRM_SKIP, 0, "Skip This Version",
+                         "Skip this firmware version until a newer release is published?");
 }
 
 static void fw_notes_now(lv_event_t *e)
@@ -2047,30 +2557,17 @@ static void fw_toggle_auto(lv_event_t *e)
 {
     (void)e;
     const ota_status_t ota = ota_mgr_status();
-    ota_mgr_set_auto_check(!ota.auto_check);
-    show_settings();
+    show_confirm_overlay(CONFIRM_AUTOCHECK, 0, "Confirm Automatic Checks",
+                         ota.auto_check
+                             ? "Turn automatic firmware checks OFF?"
+                             : "Turn automatic firmware checks ON?");
 }
 
 static void fw_install_sd(lv_event_t *e)
 {
     (void)e;
-    s_ota_from_sd = true;
-    if (grow_is_controlling() || grow_get().run == GROW_PAUSED) {
-        hide_ota_overlay();
-        s_ota_grow_confirm = true;
-        use_settings_screen();
-        plain_label(s_body, "A grow is active", COL_GOLD, &lv_font_montserrat_20);
-        lv_obj_t *card = settings_card(s_body, 96);
-        lv_obj_t *msg = plain_label(card,
-                                    "Environmental controls will pause briefly while the controller saves the grow, turns outputs OFF, and installs the SD update.",
-                                    COL_TEXT, &lv_font_montserrat_14);
-        lv_obj_set_width(msg, lv_pct(100));
-        lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
-        settings_btn(s_body, "CONFIRM UPDATE", ota_confirm_grow, NULL, 0x1F7A34);
-        settings_btn(s_body, "CANCEL", ota_cancel_grow, NULL, 0x1A3320);
-        return;
-    }
-    begin_approved_install();
+    show_confirm_overlay(CONFIRM_INSTALL_SD, 0, "Confirm microSD Update",
+                         "Install the signed firmware from microSD? Outputs will turn OFF during the update.");
 }
 
 static void show_firmware_settings(void)
@@ -2125,6 +2622,10 @@ static void show_settings(void)
         show_restore_profiles();
         return;
     }
+    if (s_settings_light_cal) {
+        show_light_cal();
+        return;
+    }
     if (s_settings_fw) {
         show_firmware_settings();
         return;
@@ -2157,7 +2658,7 @@ static void show_settings(void)
 
     lv_obj_t *grid = lv_obj_create(s_body);
     lv_obj_set_width(grid, lv_pct(100));
-    lv_obj_set_height(grid, 248);
+    lv_obj_set_height(grid, 328);
     lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(grid, 0, 0);
     lv_obj_set_style_pad_all(grid, 0, 0);
@@ -2176,6 +2677,8 @@ static void show_settings(void)
                   toggle_circ2, NULL);
     settings_tile(grid, LV_SYMBOL_SAVE, "Backup", "Save settings and light calibration",
                   backup_now, NULL);
+    settings_tile(grid, LV_SYMBOL_EYE_OPEN, "Light Calibration", "Set what 100% light means",
+                  open_light_cal, NULL);
     settings_tile(grid, LV_SYMBOL_WARNING, "Factory Reset", "Restore chamber defaults",
                   factory_reset, NULL);
 }
@@ -2741,12 +3244,19 @@ void ui_refresh(void)
     if (s_ota_progress) {
         const ota_status_t ota = ota_mgr_status();
         if (s_ota_progress_lab) {
-            lv_label_set_text_fmt(s_ota_progress_lab, "%s  %d%%",
-                                  ota.status[0] ? ota.status : "Working", ota.progress_pct);
+            lv_label_set_text(s_ota_progress_lab, ota.status[0] ? ota.status : "Working");
+        }
+        if (s_ota_progress_bar) {
+            lv_bar_set_value(s_ota_progress_bar, ota.progress_pct, LV_ANIM_OFF);
+        }
+        if (s_ota_progress_pct) {
+            lv_label_set_text_fmt(s_ota_progress_pct, "%d%%", ota.progress_pct);
         }
         if (ota.state == OTA_STATE_FAILED) {
             s_ota_progress = false;
             s_ota_progress_lab = NULL;
+            s_ota_progress_bar = NULL;
+            s_ota_progress_pct = NULL;
             s_settings_fw = true;
             show_settings();
         }
@@ -2759,6 +3269,9 @@ void ui_refresh(void)
     if (s_ctrl_active) {
         refresh_manual();
     }
+    if (s_settings_light_cal) {
+        refresh_light_cal();
+    }
     if (s_settings_fw && !s_settings_fw_notes && !s_ota_grow_confirm) {
         const ota_status_t ota = ota_mgr_status();
         if (strcmp(s_fw_status_seen, ota.status) != 0) {
@@ -2766,7 +3279,8 @@ void ui_refresh(void)
             show_settings();
         }
     }
-    if (!s_ota_prompt && !s_settings_fw_notes && !s_ota_grow_confirm && ota_mgr_should_prompt()) {
+    if (!s_ota_prompt && !s_settings_fw_notes && !s_ota_grow_confirm && !s_confirm_overlay &&
+        ota_mgr_should_prompt()) {
         show_ota_prompt();
     }
     bsp_display_unlock();

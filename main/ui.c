@@ -55,6 +55,10 @@ static lv_obj_t *s_nav_btn[5];
 static lv_obj_t *s_body;
 static bool s_ready;
 static bool s_home_active;
+static bool s_ctrl_active;
+static lv_obj_t *s_ctrl_tile[OUTPUT_COUNT];
+static lv_obj_t *s_ctrl_state[OUTPUT_COUNT];
+static lv_obj_t *s_ctrl_note[OUTPUT_COUNT];
 static ui_page_t s_page;
 static int s_profile_index;
 static bool s_grow_detail;
@@ -64,6 +68,7 @@ static bool s_hist_detail;
 static char s_hist_id[24];
 static char s_hist_ids[LOGGER_SESSION_MAX][24];
 static char s_hist_status[96];
+static char s_fw_status_seen[96];
 static bool s_settings_fw;
 static bool s_settings_fw_notes;
 static bool s_ota_prompt;
@@ -135,6 +140,7 @@ static void show_firmware_settings(void);
 static void clear_home_refs(void)
 {
     s_home_active = false;
+    s_ctrl_active = false;
     s_clock = NULL;
     s_date = NULL;
     s_wifi = NULL;
@@ -162,6 +168,9 @@ static void clear_home_refs(void)
     memset(s_sys_val, 0, sizeof(s_sys_val));
     s_pause_lab = NULL;
     s_pause_icon = NULL;
+    memset(s_ctrl_tile, 0, sizeof(s_ctrl_tile));
+    memset(s_ctrl_state, 0, sizeof(s_ctrl_state));
+    memset(s_ctrl_note, 0, sizeof(s_ctrl_note));
 }
 
 static void clear_body(void)
@@ -1564,6 +1573,51 @@ static void open_setup(lv_event_t *e)
     show_setup();
 }
 
+static const char *ctrl_short_name(output_id_t id)
+{
+    switch (id) {
+    case OUTPUT_MISTER: return "Mister";
+    case OUTPUT_LED: return "LED Lights";
+    case OUTPUT_INTAKE: return "Intake";
+    case OUTPUT_CIRCULATION: return "Circ Fan";
+    case OUTPUT_CIRCULATION2: return "Circ Fan 2";
+    case OUTPUT_SPARE1: return "Spare 1";
+    default: return "Output";
+    }
+}
+
+static void refresh_manual(void)
+{
+    if (!s_ctrl_active) {
+        return;
+    }
+    output_status_t outputs;
+    outputs_get_status(&outputs);
+    const settings_t settings = settings_get();
+    for (int i = 0; i < OUTPUT_COUNT; i++) {
+        if (s_ctrl_tile[i] == NULL || s_ctrl_state[i] == NULL) {
+            continue;
+        }
+        const bool on = outputs.on[i];
+        lv_obj_set_style_border_color(s_ctrl_tile[i], lv_color_hex(on ? COL_ON : COL_LINE), 0);
+        lv_obj_set_style_border_width(s_ctrl_tile[i], on ? 2 : 1, 0);
+        lv_label_set_text(s_ctrl_state[i], on ? "ON" : "OFF");
+        lv_obj_set_style_text_color(s_ctrl_state[i], lv_color_hex(on ? COL_ON : COL_MUTED), 0);
+        if (s_ctrl_note[i] == NULL) {
+            continue;
+        }
+        if (i == OUTPUT_MISTER && !outputs.mister_allowed) {
+            lv_label_set_text(s_ctrl_note[i], "Blocked: no INA219");
+        } else if (i == OUTPUT_CIRCULATION2 && !settings.circ2_installed) {
+            lv_label_set_text(s_ctrl_note[i], "Not marked installed");
+        } else if (i == OUTPUT_LED) {
+            lv_label_set_text_fmt(s_ctrl_note[i], "PWM %u%%", (unsigned)outputs.led_percent);
+        } else {
+            lv_label_set_text_fmt(s_ctrl_note[i], "GPIO %d", outputs_gpio_number((output_id_t)i));
+        }
+    }
+}
+
 static void manual_toggle(lv_event_t *e)
 {
     const output_id_t id = (output_id_t)(intptr_t)lv_event_get_user_data(e);
@@ -1574,19 +1628,69 @@ static void manual_toggle(lv_event_t *e)
         return;
     }
     outputs_toggle(id);
+    refresh_manual();
+}
+
+static void manual_all_off(lv_event_t *e)
+{
+    (void)e;
+    outputs_all_off(OUTPUT_STOP_USER);
+    refresh_manual();
 }
 
 static void show_manual(void)
 {
-    use_plain_screen(PAGE_CTRL);
-    add_label(s_body, "Timed manual tests. Mister also starts the intake fan.", COL_MUTED);
+    use_forest_screen(PAGE_CTRL);
+    control_set_manual(true);
+    s_ctrl_active = true;
+
+    lv_obj_t *title = plain_label(s_body, "Manual Controls", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_set_pos(title, 16, 8);
+    lv_obj_t *hint = plain_label(s_body, "Tap a tile to toggle. Mister and intake run independently.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_pos(hint, 250, 14);
+
+    static const char *icons[OUTPUT_COUNT] = {
+        LV_SYMBOL_TINT, LV_SYMBOL_CHARGE, LV_SYMBOL_REFRESH,
+        LV_SYMBOL_LOOP, LV_SYMBOL_LOOP, LV_SYMBOL_SETTINGS,
+    };
     for (int i = 0; i < OUTPUT_COUNT; i++) {
-        char label[40];
-        snprintf(label, sizeof(label), "%s  GPIO %d", outputs_name((output_id_t)i),
-                 outputs_gpio_number((output_id_t)i));
-        add_btn(s_body, label, manual_toggle, (void *)(intptr_t)i);
+        const int col = i % 3;
+        const int row = i / 3;
+        lv_obj_t *tile = lv_button_create(s_body);
+        lv_obj_set_pos(tile, 16 + col * 256, 44 + row * 168);
+        lv_obj_set_size(tile, 244, 156);
+        lv_obj_set_style_bg_color(tile, lv_color_hex(COL_GLASS), 0);
+        lv_obj_set_style_bg_opa(tile, LV_OPA_80, 0);
+        lv_obj_set_style_border_color(tile, lv_color_hex(COL_LINE), 0);
+        lv_obj_set_style_border_width(tile, 1, 0);
+        lv_obj_set_style_radius(tile, 14, 0);
+        lv_obj_set_style_shadow_width(tile, 0, 0);
+        lv_obj_set_style_pad_all(tile, 10, 0);
+        lv_obj_add_event_cb(tile, manual_toggle, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_ctrl_tile[i] = tile;
+
+        lv_obj_t *icon = plain_label(tile, icons[i], COL_ON, &lv_font_montserrat_20);
+        lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_t *name = plain_label(tile, ctrl_short_name((output_id_t)i), COL_TEXT, &lv_font_montserrat_18);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 36, 2);
+        s_ctrl_state[i] = plain_label(tile, "OFF", COL_MUTED, &lv_font_montserrat_20);
+        lv_obj_align(s_ctrl_state[i], LV_ALIGN_LEFT_MID, 0, 8);
+        s_ctrl_note[i] = plain_label(tile, "", COL_MUTED, &lv_font_montserrat_12);
+        lv_obj_align(s_ctrl_note[i], LV_ALIGN_BOTTOM_LEFT, 0, 0);
     }
-    add_btn(s_body, "ALL OFF", nav_home, NULL);
+
+    lv_obj_t *all_off = lv_button_create(s_body);
+    lv_obj_set_pos(all_off, 528, 380);
+    lv_obj_set_size(all_off, 244, 36);
+    lv_obj_set_style_bg_color(all_off, lv_color_hex(0x1A3320), 0);
+    lv_obj_set_style_radius(all_off, 12, 0);
+    lv_obj_add_event_cb(all_off, manual_all_off, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *all_lab = lv_label_create(all_off);
+    lv_label_set_text(all_lab, "ALL OFF");
+    lv_obj_center(all_lab);
+
+    refresh_manual();
 }
 
 static void toggle_circ2(lv_event_t *e)
@@ -2527,6 +2631,16 @@ void ui_refresh(void)
     }
     if (s_home_active) {
         refresh_home();
+    }
+    if (s_ctrl_active) {
+        refresh_manual();
+    }
+    if (s_settings_fw && !s_settings_fw_notes && !s_ota_grow_confirm) {
+        const ota_status_t ota = ota_mgr_status();
+        if (strcmp(s_fw_status_seen, ota.status) != 0) {
+            strncpy(s_fw_status_seen, ota.status, sizeof(s_fw_status_seen) - 1);
+            show_settings();
+        }
     }
     if (!s_ota_prompt && !s_settings_fw_notes && !s_ota_grow_confirm && ota_mgr_should_prompt()) {
         show_ota_prompt();

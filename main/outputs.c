@@ -308,23 +308,14 @@ esp_err_t outputs_set(output_id_t id, bool on)
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_on[id] == on && !(on && id == OUTPUT_MISTER && !s_on[OUTPUT_INTAKE])) {
+    if (s_on[id] == on) {
         xSemaphoreGive(s_lock);
         return ESP_OK;
     }
 
-    if (on && id == OUTPUT_MISTER) {
-        drive_pin(OUTPUT_INTAKE, true);
-    }
     drive_pin(id, on);
-    if (!on && id == OUTPUT_MISTER) {
-        /* Intake may still be needed by a dry-air cycle; caller decides. */
-    }
     if (s_manual && on) {
         s_manual_deadline_us[id] = esp_timer_get_time() + ((int64_t)s_desc[id].timeout_ms * 1000);
-        if (id == OUTPUT_MISTER) {
-            s_manual_deadline_us[OUTPUT_INTAKE] = s_manual_deadline_us[id];
-        }
     }
     if (!on) {
         s_manual_deadline_us[id] = 0;
@@ -388,10 +379,6 @@ void outputs_service(void)
             s_manual_deadline_us[i] = 0;
             ESP_LOGW(TAG, "%s manual test timed out", s_desc[i].name);
         }
-    }
-    if (!s_on[OUTPUT_MISTER] && s_manual_deadline_us[OUTPUT_INTAKE] == 0 && s_on[OUTPUT_INTAKE] &&
-            s_manual_deadline_us[OUTPUT_MISTER] == 0) {
-        /* Leave a separately started intake test alone. */
     }
     xSemaphoreGive(s_lock);
 }

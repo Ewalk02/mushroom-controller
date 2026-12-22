@@ -75,7 +75,7 @@ static int led_drive_for_light(int light_target, const sensor_reading_t *sensors
 
 static void apply_outputs(bool mist, bool intake, bool circ, bool circ2, int led_percent)
 {
-    outputs_set(OUTPUT_INTAKE, intake || mist);
+    outputs_set(OUTPUT_INTAKE, intake);
     outputs_set(OUTPUT_MISTER, mist);
     outputs_set(OUTPUT_CIRCULATION, circ);
     outputs_set(OUTPUT_CIRCULATION2, circ2);
@@ -87,7 +87,7 @@ static void apply_outputs(bool mist, bool intake, bool circ, bool circ2, int led
         outputs_set(OUTPUT_LED, false);
     }
     s_status.misting = mist;
-    s_status.intake = intake || mist;
+    s_status.intake = intake;
     s_status.circulation = circ;
     s_status.led = led_percent > 0;
 }
@@ -220,24 +220,22 @@ static void control_tick(void)
         }
     }
 
-    bool intake = mist;
-    if (!mist && settings.mist_purge_s > 0 && s_mist_stopped_us > 0 &&
+    bool intake = false;
+    if (settings.mist_purge_s > 0 && s_mist_stopped_us > 0 &&
         (now - s_mist_stopped_us) < ((int64_t)settings.mist_purge_s * 1000000)) {
         intake = true;
     }
 
-    if (!mist) {
-        if (s_intake_cycle_us == 0) {
-            s_intake_cycle_us = now;
-        }
-        const int64_t elapsed = now - s_intake_cycle_us;
-        if (elapsed < ((int64_t)settings.intake_on_s * 1000000)) {
-            intake = true;
-        } else if (elapsed >= ((int64_t)settings.intake_every_s * 1000000)) {
-            s_intake_cycle_us = now;
-            s_status.dry_air_cycles++;
-            intake = true;
-        }
+    if (s_intake_cycle_us == 0) {
+        s_intake_cycle_us = now;
+    }
+    const int64_t elapsed = now - s_intake_cycle_us;
+    if (elapsed < ((int64_t)settings.intake_on_s * 1000000)) {
+        intake = true;
+    } else if (elapsed >= ((int64_t)settings.intake_every_s * 1000000)) {
+        s_intake_cycle_us = now;
+        s_status.dry_air_cycles++;
+        intake = true;
     }
 
     bool circ = false;

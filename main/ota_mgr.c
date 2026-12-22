@@ -219,7 +219,8 @@ static esp_err_t http_get(const char *url, char *body, size_t body_len, int *sta
         .timeout_ms = HTTP_TIMEOUT_MS,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .keep_alive_enable = false,
-        .buffer_size = 2048,
+        .buffer_size = 4096,
+        .buffer_size_tx = 2048,
         .max_redirection_count = 5,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
@@ -231,13 +232,30 @@ static esp_err_t http_get(const char *url, char *body, size_t body_len, int *sta
     esp_http_client_set_header(client, "User-Agent", ua);
     esp_http_client_set_header(client, "Accept", "application/vnd.github+json");
 
-    esp_err_t err = esp_http_client_open(client, 0);
-    if (err != ESP_OK) {
-        esp_http_client_cleanup(client);
-        return err;
+    /* GitHub release assets answer with HTTP 302 to release-assets.githubusercontent.com.
+     * The open/fetch_headers path does not follow that redirect on its own. */
+    esp_err_t err = ESP_FAIL;
+    int status = 0;
+    int content_len = 0;
+    for (int hop = 0; hop < 5; hop++) {
+        err = esp_http_client_open(client, 0);
+        if (err != ESP_OK) {
+            esp_http_client_cleanup(client);
+            return err;
+        }
+        content_len = esp_http_client_fetch_headers(client);
+        status = esp_http_client_get_status_code(client);
+        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+            if (esp_http_client_set_redirection(client) != ESP_OK) {
+                esp_http_client_close(client);
+                esp_http_client_cleanup(client);
+                return ESP_FAIL;
+            }
+            esp_http_client_close(client);
+            continue;
+        }
+        break;
     }
-    const int content_len = esp_http_client_fetch_headers(client);
-    const int status = esp_http_client_get_status_code(client);
     if (status_out) {
         *status_out = status;
     }
@@ -246,6 +264,12 @@ static esp_err_t http_get(const char *url, char *body, size_t body_len, int *sta
         if (esp_http_client_get_header(client, "Retry-After", &retry) == ESP_OK && retry) {
             *retry_after_s = atoi(retry);
         }
+    }
+    if (status < 200 || status >= 300) {
+        ESP_LOGW(TAG, "HTTP %d from %s", status, url);
+        esp_http_client_close(client);
+        esp_http_client_cleanup(client);
+        return ESP_FAIL;
     }
     if (content_len >= (int)body_len) {
         esp_http_client_close(client);
@@ -641,6 +665,7 @@ static void check_github(void)
     if (http_get(manifest_url, manifest_json, OTA_MANIFEST_MAX, &manifest_status, NULL) != ESP_OK ||
         manifest_status != 200) {
         free(manifest_json);
+        save_last_check();
         set_status(OTA_STATE_FAILED, "Manifest download failed");
         return;
     }

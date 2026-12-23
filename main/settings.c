@@ -9,6 +9,7 @@
 #include "grow.h"
 #include "logger.h"
 #include "storage.h"
+#include "thingspeak.h"
 
 static const char *TAG = "settings";
 static settings_t s_settings;
@@ -245,6 +246,7 @@ bool settings_factory_reset(void)
     }
     defaults(&s_settings);
     s_password[0] = '\0';
+    thingspeak_init();
     ESP_LOGW(TAG, "Factory reset completed. Photoresistor calibration was preserved.");
     return settings_save(&s_settings);
 }

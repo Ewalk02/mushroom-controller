@@ -20,6 +20,7 @@ idf_component_register(
         "ota_manifest.c"
         "ota_mgr.c"
         "crash_log.c"
+        "thingspeak.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_gpio

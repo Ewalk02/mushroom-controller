@@ -278,6 +278,7 @@ bool storage_nvs_erase_user(void)
     const char *keys[] = {
         "wifi_ssid", "wifi_pass", "tz", "setup_done", "grow_json",
         "settings_json", "clock_meta", "api_token",
+        "ts_enable", "ts_channel", "ts_write_key",
     };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         nvs_erase_key(handle, keys[i]);

@@ -17,6 +17,7 @@
 #include "sensors.h"
 #include "settings.h"
 #include "storage.h"
+#include "thingspeak.h"
 #include "time_mgr.h"
 #include "ui.h"
 #include "wifi_mgr.h"
@@ -83,6 +84,7 @@ void app_main(void)
 
     storage_init();
     settings_init();
+    thingspeak_init();
     light_cal_init();
     profiles_init();
     grow_init();
@@ -122,4 +124,5 @@ void app_main(void)
     safety_start();
     ota_mgr_start();
     ota_mgr_boot_confirm();
+    thingspeak_start();
 }

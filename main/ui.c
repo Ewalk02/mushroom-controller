@@ -25,6 +25,7 @@
 #include "sensors.h"
 #include "settings.h"
 #include "storage.h"
+#include "thingspeak.h"
 #include "time_mgr.h"
 #include "ui_assets.h"
 #include "wifi_mgr.h"
@@ -84,6 +85,14 @@ static char s_fw_status_seen[96];
 static bool s_settings_fw;
 static bool s_settings_fw_notes;
 static bool s_settings_crash;
+static bool s_settings_thingspeak;
+static lv_obj_t *s_ts_status;
+static lv_obj_t *s_ts_channel;
+static lv_obj_t *s_ts_key;
+static char s_ts_channel_edit[THINGSPEAK_CHANNEL_MAX];
+static char s_ts_key_edit[THINGSPEAK_KEY_MAX];
+static bool s_ts_enable_after_save;
+static char s_ts_seen[256];
 static bool s_ota_prompt;
 static bool s_ota_grow_confirm;
 static bool s_ota_progress;
@@ -249,8 +258,13 @@ static void leave_settings_views(void)
     s_settings_fw = false;
     s_settings_fw_notes = false;
     s_settings_crash = false;
+    s_settings_thingspeak = false;
     s_cal_live = NULL;
     s_cal_scale = NULL;
+    s_ts_status = NULL;
+    s_ts_channel = NULL;
+    s_ts_key = NULL;
+    s_ts_seen[0] = '\0';
 }
 
 static void clear_body(void)
@@ -262,6 +276,9 @@ static void clear_body(void)
     s_ota_progress_pct = NULL;
     s_cal_live = NULL;
     s_cal_scale = NULL;
+    s_ts_status = NULL;
+    s_ts_channel = NULL;
+    s_ts_key = NULL;
     s_backup_name = NULL;
     hide_confirm_overlay();
     restore_keyboard_fit();
@@ -284,11 +301,19 @@ static lv_obj_t *add_label(lv_obj_t *parent, const char *text, uint32_t color)
     return label;
 }
 
+static void keep_button_color(lv_obj_t *btn)
+{
+    /* LVGL's default theme washes disabled buttons toward grey. Keep the
+     * resting color until the user actually presses the button. */
+    lv_obj_set_style_recolor_opa(btn, LV_OPA_TRANSP, LV_STATE_DISABLED);
+}
+
 static lv_obj_t *add_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *user)
 {
     lv_obj_t *btn = lv_button_create(parent);
     lv_obj_set_height(btn, 40);
     lv_obj_set_style_bg_color(btn, lv_color_hex(COL_ACCENT), 0);
+    keep_button_color(btn);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user);
     lv_obj_t *label = lv_label_create(btn);
     lv_label_set_text(label, text);
@@ -1155,6 +1180,7 @@ static lv_obj_t *grow_action_btn(lv_obj_t *parent, int x, int y, int w, int h,
     lv_obj_set_pos(btn, x, y);
     lv_obj_set_size(btn, w, h);
     lv_obj_set_style_bg_color(btn, lv_color_hex(color), 0);
+    keep_button_color(btn);
     lv_obj_set_style_radius(btn, 12, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
@@ -2144,6 +2170,11 @@ enum {
     CONFIRM_RESTORE_BACKUP,
     CONFIRM_LIGHT_CAL,
     CONFIRM_LIGHT_RESET,
+    CONFIRM_TS_SAVE,
+    CONFIRM_TS_ENABLE,
+    CONFIRM_TS_DISABLE,
+    CONFIRM_TS_CLEAR,
+    CONFIRM_TS_SEND,
 };
 
 static void hide_confirm_overlay(void)
@@ -2236,6 +2267,31 @@ static void confirm_accept(lv_event_t *e)
         light_cal_reset_default();
         s_cal_edit_scale = light_cal_full_scale();
         s_settings_light_cal = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_SAVE:
+        thingspeak_save(s_ts_enable_after_save, s_ts_channel_edit, s_ts_key_edit);
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_ENABLE:
+        thingspeak_set_enabled(true);
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_DISABLE:
+        thingspeak_set_enabled(false);
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_CLEAR:
+        thingspeak_clear();
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_SEND:
+        thingspeak_request_now();
+        s_settings_thingspeak = true;
         show_settings();
         break;
     case CONFIRM_SKIP:
@@ -2480,6 +2536,9 @@ static void show_confirm_overlay(int action, int index, const char *title, const
     s_confirm_btn = settings_btn(s_confirm_overlay, "CONFIRM", confirm_accept, NULL, 0x1F7A34);
     lv_obj_add_state(s_confirm_btn, LV_STATE_DISABLED);
     lv_obj_clear_flag(s_confirm_btn, LV_OBJ_FLAG_CLICKABLE);
+    keep_button_color(s_confirm_btn);
+    lv_obj_set_style_bg_color(s_confirm_btn, lv_color_hex(0x1F7A34), LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(s_confirm_btn, LV_OPA_80, LV_STATE_DISABLED);
     settings_btn(s_confirm_overlay, "CANCEL", confirm_cancel, NULL, 0x1A3320);
     s_confirm_arm_timer = lv_timer_create(arm_confirm_button, 900, NULL);
     lv_timer_set_repeat_count(s_confirm_arm_timer, 1);
@@ -2605,6 +2664,9 @@ static lv_obj_t *settings_btn(lv_obj_t *parent, const char *text, lv_event_cb_t 
     lv_obj_set_height(btn, 44);
     lv_obj_set_style_bg_color(btn, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_80, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(bg), LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_80, LV_STATE_DISABLED);
+    keep_button_color(btn);
     lv_obj_set_style_border_color(btn, lv_color_hex(COL_LINE), 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_radius(btn, 12, 0);
@@ -2624,6 +2686,7 @@ static lv_obj_t *settings_tile(lv_obj_t *parent, const char *icon, const char *t
     lv_obj_set_size(tile, 378, 72);
     lv_obj_set_style_bg_color(tile, lv_color_hex(COL_GLASS), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_80, 0);
+    keep_button_color(tile);
     lv_obj_set_style_border_color(tile, lv_color_hex(COL_LINE), 0);
     lv_obj_set_style_border_width(tile, 1, 0);
     lv_obj_set_style_radius(tile, 14, 0);
@@ -3166,6 +3229,237 @@ static void show_firmware_settings(void)
     settings_btn(s_body, "BACK", back_from_firmware, NULL, 0x1A3320);
 }
 
+static void refresh_thingspeak_status(void)
+{
+    if (!s_settings_thingspeak || s_ts_status == NULL) {
+        return;
+    }
+    const thingspeak_config_t ts = thingspeak_get();
+    char wifi[64];
+    wifi_mgr_status(wifi, sizeof(wifi));
+    char stamp[256];
+    snprintf(stamp, sizeof(stamp), "%s|%s|%d|%s",
+             ts.last_status, ts.last_time, ts.enabled ? 1 : 0, wifi);
+    if (strcmp(s_ts_seen, stamp) == 0) {
+        return;
+    }
+    strncpy(s_ts_seen, stamp, sizeof(s_ts_seen) - 1);
+    s_ts_seen[sizeof(s_ts_seen) - 1] = '\0';
+
+    char line[360];
+    snprintf(line, sizeof(line),
+             "Reporting  %s\nChannel  %s\nWrite key  %s\nWi-Fi  %s\n"
+             "Last report  %s\nStatus  %s\n"
+             "Field 1  Humidity %%RH\nField 2  Temperature F\nField 3  Light %%",
+             ts.enabled ? "ON, every 30 min" : "OFF",
+             ts.channel_id[0] ? ts.channel_id : "not set",
+             ts.key_saved ? "saved" : "not set",
+             wifi,
+             ts.last_time[0] ? ts.last_time : "never",
+             ts.last_status[0] ? ts.last_status : "idle");
+    lv_label_set_text(s_ts_status, line);
+}
+
+static void snapshot_thingspeak_fields(void)
+{
+    s_ts_channel_edit[0] = '\0';
+    s_ts_key_edit[0] = '\0';
+    if (s_ts_channel) {
+        strncpy(s_ts_channel_edit, lv_textarea_get_text(s_ts_channel), sizeof(s_ts_channel_edit) - 1);
+        s_ts_channel_edit[sizeof(s_ts_channel_edit) - 1] = '\0';
+    }
+    if (s_ts_key) {
+        strncpy(s_ts_key_edit, lv_textarea_get_text(s_ts_key), sizeof(s_ts_key_edit) - 1);
+        s_ts_key_edit[sizeof(s_ts_key_edit) - 1] = '\0';
+    }
+}
+
+static void back_from_thingspeak(lv_event_t *e)
+{
+    (void)e;
+    s_settings_thingspeak = false;
+    s_ts_status = NULL;
+    s_ts_channel = NULL;
+    s_ts_key = NULL;
+    show_settings();
+}
+
+static void open_thingspeak(lv_event_t *e)
+{
+    (void)e;
+    s_settings_thingspeak = true;
+    show_settings();
+}
+
+static void ts_toggle_key(lv_event_t *e)
+{
+    if (s_ts_key == NULL) {
+        return;
+    }
+    lv_obj_t *btn = lv_event_get_target(e);
+    const bool hidden = lv_textarea_get_password_mode(s_ts_key);
+    lv_textarea_set_password_mode(s_ts_key, !hidden);
+    lv_obj_t *label = lv_obj_get_child(btn, 0);
+    if (label) {
+        lv_label_set_text(label, hidden ? "Hide" : "Show");
+    }
+}
+
+static void ts_save(lv_event_t *e)
+{
+    (void)e;
+    snapshot_thingspeak_fields();
+    hide_keyboard();
+    const thingspeak_config_t ts = thingspeak_get();
+    if (!thingspeak_valid_channel(s_ts_channel_edit)) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Channel ID must be numbers only.");
+        }
+        return;
+    }
+    if (s_ts_key_edit[0] && !thingspeak_valid_key(s_ts_key_edit)) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Write API key must be 8-32 letters or numbers.");
+        }
+        return;
+    }
+    if (!s_ts_key_edit[0] && !ts.key_saved) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Enter the ThingSpeak write API key.");
+        }
+        return;
+    }
+    s_ts_enable_after_save = ts.enabled;
+    show_confirm_overlay(CONFIRM_TS_SAVE, 0, "Confirm ThingSpeak Setup",
+                         "Save this ThingSpeak channel and write API key?");
+}
+
+static void ts_toggle_reporting(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    const thingspeak_config_t ts = thingspeak_get();
+    if (ts.enabled) {
+        show_confirm_overlay(CONFIRM_TS_DISABLE, 0, "Confirm ThingSpeak Reporting",
+                             "Stop sending humidity, temperature, and light to ThingSpeak?");
+        return;
+    }
+    if (!ts.key_saved) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Save a write API key before turning reporting on.");
+        }
+        return;
+    }
+    show_confirm_overlay(CONFIRM_TS_ENABLE, 0, "Confirm ThingSpeak Reporting",
+                         "Send humidity, temperature, and light to ThingSpeak every 30 minutes?");
+}
+
+static void ts_send_now(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    const thingspeak_config_t ts = thingspeak_get();
+    if (!ts.key_saved) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Save a write API key before sending a reading.");
+        }
+        return;
+    }
+    show_confirm_overlay(CONFIRM_TS_SEND, 0, "Confirm ThingSpeak Report",
+                         "Send the current humidity, temperature, and light readings now?");
+}
+
+static void ts_clear(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    show_confirm_overlay(CONFIRM_TS_CLEAR, 0, "Confirm Clear ThingSpeak",
+                         "Remove the saved ThingSpeak channel and write API key?");
+}
+
+static lv_obj_t *add_thingspeak_field(lv_obj_t *parent, const char *label, const char *value,
+                                      const char *placeholder, int max_len, bool password)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, 78);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_radius(row, 12, 0);
+    lv_obj_set_style_pad_all(row, 8, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *cap = plain_label(row, label, COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_pos(cap, 0, 0);
+
+    lv_obj_t *ta = lv_textarea_create(row);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_max_length(ta, max_len);
+    lv_textarea_set_placeholder_text(ta, placeholder);
+    lv_textarea_set_text(ta, value ? value : "");
+    lv_textarea_set_password_mode(ta, password);
+    lv_obj_set_height(ta, 44);
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(ta, 8, 0);
+    lv_obj_set_style_pad_hor(ta, 10, 0);
+    lv_obj_add_event_cb(ta, edit_text_focused, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(ta, keyboard_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(ta, keyboard_done, LV_EVENT_CANCEL, NULL);
+
+    if (password) {
+        lv_obj_set_width(ta, lv_pct(78));
+        lv_obj_align(ta, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_obj_t *show = lv_button_create(row);
+        lv_obj_set_size(show, 72, 36);
+        lv_obj_align(show, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
+        lv_obj_set_style_bg_color(show, lv_color_hex(0x1A3320), 0);
+        lv_obj_set_style_radius(show, 10, 0);
+        lv_obj_set_style_shadow_width(show, 0, 0);
+        lv_obj_add_event_cb(show, ts_toggle_key, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *show_lab = lv_label_create(show);
+        lv_label_set_text(show_lab, "Show");
+        lv_obj_set_style_text_color(show_lab, lv_color_hex(COL_TEXT), 0);
+        lv_obj_center(show_lab);
+    } else {
+        lv_obj_set_width(ta, lv_pct(100));
+        lv_obj_align(ta, LV_ALIGN_BOTTOM_MID, 0, 0);
+    }
+    return ta;
+}
+
+static void show_thingspeak(void)
+{
+    const thingspeak_config_t ts = thingspeak_get();
+    plain_label(s_body, "ThingSpeak Reporting", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *hint = plain_label(s_body,
+                                 "Enter the channel ID and write API key from thingspeak.com. "
+                                 "The chamber posts humidity, temperature, and light every 30 minutes.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+
+    lv_obj_t *card = settings_card(s_body, 188);
+    s_ts_status = plain_label(card, "", COL_TEXT, &lv_font_montserrat_12);
+    lv_obj_set_width(s_ts_status, lv_pct(100));
+    lv_label_set_long_mode(s_ts_status, LV_LABEL_LONG_WRAP);
+    s_ts_seen[0] = '\0';
+    refresh_thingspeak_status();
+
+    s_ts_channel = add_thingspeak_field(s_body, "Channel ID", ts.channel_id, "Optional channel number",
+                                        THINGSPEAK_CHANNEL_MAX - 1, false);
+    s_ts_key = add_thingspeak_field(s_body, "Write API Key", "",
+                                    ts.key_saved ? "Saved - leave blank to keep" : "Write API key",
+                                    THINGSPEAK_KEY_MAX - 1, true);
+
+    settings_btn(s_body, "SAVE API INFO", ts_save, NULL, 0x1F7A34);
+    settings_btn(s_body, ts.enabled ? "TURN REPORTING OFF" : "TURN REPORTING ON",
+                 ts_toggle_reporting, NULL, 0x1A3320);
+    settings_btn(s_body, "SEND A READING NOW", ts_send_now, NULL, 0x1A3320);
+    settings_btn(s_body, "CLEAR API INFO", ts_clear, NULL, 0x1A3320);
+    settings_btn(s_body, "BACK", back_from_thingspeak, NULL, 0x1A3320);
+}
+
 static void show_settings(void)
 {
     if (s_settings_fw_notes) {
@@ -3187,6 +3481,10 @@ static void show_settings(void)
     }
     if (s_settings_crash) {
         show_crash_logs();
+        return;
+    }
+    if (s_settings_thingspeak) {
+        show_thingspeak();
         return;
     }
 
@@ -3217,7 +3515,7 @@ static void show_settings(void)
 
     lv_obj_t *grid = lv_obj_create(s_body);
     lv_obj_set_width(grid, lv_pct(100));
-    lv_obj_set_height(grid, 328);
+    lv_obj_set_height(grid, 392);
     lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(grid, 0, 0);
     lv_obj_set_style_pad_all(grid, 0, 0);
@@ -3238,6 +3536,10 @@ static void show_settings(void)
                   backup_now, NULL);
     settings_tile(grid, LV_SYMBOL_EYE_OPEN, "Light Calibration", "Set what 100% light means",
                   open_light_cal, NULL);
+    const thingspeak_config_t ts = thingspeak_get();
+    settings_tile(grid, LV_SYMBOL_UPLOAD, "ThingSpeak",
+                  ts.enabled ? "Reporting every 30 min" : (ts.key_saved ? "API saved, reporting off" : "Set channel and API key"),
+                  open_thingspeak, NULL);
     settings_tile(grid, LV_SYMBOL_WARNING, "Factory Reset", "Restore chamber defaults",
                   factory_reset, NULL);
     char crash_note[32];
@@ -3840,6 +4142,9 @@ void ui_refresh(void)
     }
     if (s_page == PAGE_SET && s_settings_light_cal) {
         refresh_light_cal();
+    }
+    if (s_page == PAGE_SET && s_settings_thingspeak) {
+        refresh_thingspeak_status();
     }
     if (s_page == PAGE_SET && s_settings_fw && !s_settings_fw_notes && !s_ota_grow_confirm) {
         const ota_status_t ota = ota_mgr_status();

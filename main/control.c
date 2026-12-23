@@ -250,6 +250,10 @@ static void control_tick(void)
         circ = true;
     }
 
+    if (mist) {
+        intake = true;
+    }
+
     apply_outputs(mist, intake, circ, false, led_pwm);
 
     if (dt_s > 0) {

@@ -19,6 +19,7 @@ typedef struct {
     int rh_low;
     int rh_high;
     int light_hours;
+    int light_start_min;
     int led_brightness;
     int intake_on_s;
     int intake_every_s;

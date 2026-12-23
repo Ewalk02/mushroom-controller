@@ -32,8 +32,12 @@ static void apply_stage_targets(void)
     settings.circ_on_s = s_grow.profile.circ_on_s;
     settings.circ_every_s = s_grow.profile.circ_every_s;
     settings.led_brightness = s_grow.profile.led_brightness;
-    settings.led_on_min = 7 * 60;
-    settings.led_off_min = settings.led_on_min + s_grow.profile.light_hours * 60;
+    int start = s_grow.profile.light_start_min;
+    if (start < 0 || start >= 24 * 60) {
+        start = 7 * 60;
+    }
+    settings.led_on_min = start;
+    settings.led_off_min = (start + s_grow.profile.light_hours * 60) % (24 * 60);
     settings_save_quiet(&settings);
 }
 
@@ -87,6 +91,9 @@ void grow_init(void)
     s_grow.profile = *profile;
     s_grow.stage = (grow_stage_t)stage;
     s_grow.run = (grow_run_t)run;
+    if (s_grow.run == GROW_ACTIVE || s_grow.run == GROW_PAUSED) {
+        apply_stage_targets();
+    }
     ESP_LOGI(TAG, "Restored grow %s species %s run %d", s_grow.id, s_grow.profile.name, (int)s_grow.run);
 }
 

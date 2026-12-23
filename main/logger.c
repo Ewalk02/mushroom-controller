@@ -95,13 +95,14 @@ static void profile_json(const profile_t *p, char *out, size_t len)
     json_escape(p->notes, notes, sizeof(notes));
     snprintf(out, len,
              "{\"id\":\"%s\",\"name\":\"%s\",\"temp_low_f\":%d,\"temp_high_f\":%d,"
-             "\"rh_low\":%d,\"rh_high\":%d,\"light_hours\":%d,\"led_brightness\":%d,"
+             "\"rh_low\":%d,\"rh_high\":%d,\"light_hours\":%d,\"light_start_min\":%d,\"led_brightness\":%d,"
              "\"intake_on_s\":%d,\"intake_every_s\":%d,\"circ_on_s\":%d,\"circ_every_s\":%d,"
              "\"pin_rh_low\":%d,\"pin_rh_high\":%d,\"fruit_rh_low\":%d,\"fruit_rh_high\":%d,"
              "\"recover_rh_low\":%d,\"recover_rh_high\":%d,\"pin_days\":%d,\"fruit_days\":%d,"
              "\"notes\":\"%s\"}",
              p->id, name, p->temp_low_f, p->temp_high_f, p->rh_low, p->rh_high, p->light_hours,
-             p->led_brightness, p->intake_on_s, p->intake_every_s, p->circ_on_s, p->circ_every_s,
+             p->light_start_min, p->led_brightness, p->intake_on_s, p->intake_every_s, p->circ_on_s,
+             p->circ_every_s,
              p->pin_rh_low, p->pin_rh_high, p->fruit_rh_low, p->fruit_rh_high, p->recover_rh_low,
              p->recover_rh_high, p->pin_days, p->fruit_days, notes);
 }
@@ -409,6 +410,7 @@ void logger_log_profile_change(const profile_t *before, const profile_t *after)
     log_change_int("rh_low", before->rh_low, after->rh_low);
     log_change_int("rh_high", before->rh_high, after->rh_high);
     log_change_int("light_hours", before->light_hours, after->light_hours);
+    log_change_int("light_start_min", before->light_start_min, after->light_start_min);
     log_change_int("led_brightness", before->led_brightness, after->led_brightness);
     log_change_int("intake_on_s", before->intake_on_s, after->intake_on_s);
     log_change_int("intake_every_s", before->intake_every_s, after->intake_every_s);

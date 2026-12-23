@@ -32,6 +32,7 @@ static void fill(profile_t *p, const char *id, const char *name, const char *sci
     p->rh_low = rh0;
     p->rh_high = rh1;
     p->light_hours = light_h;
+    p->light_start_min = 7 * 60;
     p->led_brightness = 80;
     p->intake_on_s = in_on;
     p->intake_every_s = in_every;
@@ -137,12 +138,13 @@ static void to_json(const profile_t *p, char *out, size_t len)
     sanitize(clean.notes);
     snprintf(out, len,
              "{\"id\":\"%s\",\"name\":\"%s\",\"sci\":\"%s\",\"cat\":\"%s\",\"notes\":\"%s\","
-             "\"t0\":%d,\"t1\":%d,\"rh0\":%d,\"rh1\":%d,\"lh\":%d,\"led\":%d,"
+             "\"t0\":%d,\"t1\":%d,\"rh0\":%d,\"rh1\":%d,\"lh\":%d,\"ls\":%d,\"led\":%d,"
              "\"ion\":%d,\"iev\":%d,\"con\":%d,\"cev\":%d,\"pd\":%d,\"fd\":%d}",
              clean.id, clean.name, clean.scientific, clean.category, clean.notes,
              clean.temp_low_f, clean.temp_high_f, clean.rh_low, clean.rh_high,
-             clean.light_hours, clean.led_brightness, clean.intake_on_s, clean.intake_every_s,
-             clean.circ_on_s, clean.circ_every_s, clean.pin_days, clean.fruit_days);
+             clean.light_hours, clean.light_start_min, clean.led_brightness, clean.intake_on_s,
+             clean.intake_every_s, clean.circ_on_s, clean.circ_every_s, clean.pin_days,
+             clean.fruit_days);
 }
 
 static bool json_str(const char *json, const char *key, char *out, size_t out_len)
@@ -192,6 +194,7 @@ static bool from_json(const char *json, profile_t *p)
     p->rh_low = json_int(json, "rh0", p->rh_low);
     p->rh_high = json_int(json, "rh1", p->rh_high);
     p->light_hours = json_int(json, "lh", p->light_hours);
+    p->light_start_min = json_int(json, "ls", 7 * 60);
     p->led_brightness = json_int(json, "led", p->led_brightness);
     p->intake_on_s = json_int(json, "ion", p->intake_on_s);
     p->intake_every_s = json_int(json, "iev", p->intake_every_s);
@@ -211,7 +214,7 @@ static bool from_json(const char *json, profile_t *p)
 static bool load_saved(const char *id, profile_t *p)
 {
     char key[16];
-    char json[512];
+    char json[640];
     nvs_key(id, key, sizeof(key));
     if (storage_nvs_get_str(key, json, sizeof(json)) && from_json(json, p)) {
         return true;
@@ -229,7 +232,7 @@ static bool load_saved(const char *id, profile_t *p)
 static bool persist_profile(const profile_t *p)
 {
     char key[16];
-    char json[512];
+    char json[640];
     nvs_key(p->id, key, sizeof(key));
     to_json(p, json, sizeof(json));
     const bool nvs_ok = storage_nvs_set_str(key, json);
@@ -279,6 +282,9 @@ static void clamp_profile(profile_t *p)
     }
     if (p->light_hours > 24) {
         p->light_hours = 24;
+    }
+    if (p->light_start_min < 0 || p->light_start_min >= 24 * 60) {
+        p->light_start_min = 7 * 60;
     }
     if (p->led_brightness < 0) {
         p->led_brightness = 0;
@@ -507,7 +513,7 @@ static void backup_sd_path(const char *id, int slot, char *out, size_t len)
 
 static bool backup_read_slot(const char *id, int slot, char *name, size_t name_len, profile_t *profile)
 {
-    char json[640];
+    char json[768];
     json[0] = '\0';
     if (storage_sd_mounted()) {
         char path[96];
@@ -539,8 +545,8 @@ static bool backup_read_slot(const char *id, int slot, char *name, size_t name_l
 
 static bool backup_write_slot(const char *id, int slot, const char *name, const profile_t *profile)
 {
-    char json[640];
-    char body[512];
+    char json[768];
+    char body[640];
     to_json(profile, body, sizeof(body));
     char clean[PROFILE_BACKUP_NAME];
     strncpy(clean, name && name[0] ? name : "Backup", sizeof(clean) - 1);

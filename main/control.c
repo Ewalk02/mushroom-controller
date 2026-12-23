@@ -330,12 +330,12 @@ void control_set_manual(bool manual)
     if (s_maintenance) {
         return;
     }
+    if (s_manual == manual) {
+        return;
+    }
     s_manual = manual;
     outputs_set_manual(manual);
     outputs_set_spare_allowed(manual);
-    if (!manual) {
-        outputs_all_off(OUTPUT_STOP_USER);
-    }
 }
 
 control_status_t control_get(void)

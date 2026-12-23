@@ -19,6 +19,7 @@ idf_component_register(
         "semver.c"
         "ota_manifest.c"
         "ota_mgr.c"
+        "crash_log.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_gpio
@@ -44,6 +45,7 @@ idf_component_register(
         mbedtls
         bootloader_support
         esp_partition
+        espcoredump
     EMBED_FILES
         "assets/bg_home.rgb565"
         "assets/splash.rgb565"

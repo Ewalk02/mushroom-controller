@@ -25,7 +25,7 @@ static void defaults(settings_t *s)
     s->mist_min_off_s = 30;
     s->mist_purge_s = 10;
     s->intake_on_s = 45;
-    s->intake_every_s = 300;
+    s->intake_every_s = 1800;
     s->circ_on_s = 30;
     s->circ_every_s = 300;
     s->led_on_min = 7 * 60;

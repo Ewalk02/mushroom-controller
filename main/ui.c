@@ -1,13 +1,16 @@
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "board_config.h"
 #include "bsp/display.h"
 #include "bsp/esp32_p4_platform.h"
 #include "control.h"
+#include "crash_log.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -80,6 +83,7 @@ static char s_hist_status[96];
 static char s_fw_status_seen[96];
 static bool s_settings_fw;
 static bool s_settings_fw_notes;
+static bool s_settings_crash;
 static bool s_ota_prompt;
 static bool s_ota_grow_confirm;
 static bool s_ota_progress;
@@ -89,6 +93,12 @@ static lv_obj_t *s_ota_progress_lab;
 static lv_obj_t *s_ota_progress_bar;
 static lv_obj_t *s_ota_progress_pct;
 static lv_obj_t *s_confirm_overlay;
+static lv_obj_t *s_dew_overlay;
+static int64_t s_dew_low_since_us;
+static int64_t s_dew_dismissed_us;
+static lv_obj_t *s_mister_overlay;
+static int64_t s_mister_on_since_us;
+static bool s_mister_warning_dismissed;
 static lv_obj_t *s_confirm_btn;
 static lv_timer_t *s_confirm_arm_timer;
 static int s_confirm_action;
@@ -170,6 +180,9 @@ static void show_ota_prompt(void);
 static void show_ota_notes(bool from_prompt);
 static void show_firmware_settings(void);
 static void hide_confirm_overlay(void);
+static void hide_dew_overlay(void);
+static void check_dew_point_warning(void);
+static void check_mister_current_warning(void);
 static void request_install_update(void);
 static void request_delete_profile(lv_event_t *e);
 static lv_obj_t *settings_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *user, uint32_t bg);
@@ -235,6 +248,7 @@ static void leave_settings_views(void)
     s_settings_light_cal = false;
     s_settings_fw = false;
     s_settings_fw_notes = false;
+    s_settings_crash = false;
     s_cal_live = NULL;
     s_cal_scale = NULL;
 }
@@ -2267,6 +2281,178 @@ static void confirm_accept(lv_event_t *e)
     }
 }
 
+static float dew_point_f(float temp_c, float rh)
+{
+    if (rh < 1.0f) {
+        rh = 1.0f;
+    }
+    if (rh > 100.0f) {
+        rh = 100.0f;
+    }
+    const float gamma = logf(rh / 100.0f) + (17.62f * temp_c) / (243.12f + temp_c);
+    const float dew_c = (243.12f * gamma) / (17.62f - gamma);
+    return sensors_c_to_f(dew_c);
+}
+
+static void hide_dew_overlay(void)
+{
+    if (s_dew_overlay) {
+        lv_obj_delete(s_dew_overlay);
+        s_dew_overlay = NULL;
+    }
+}
+
+static void dew_warning_dismiss(lv_event_t *e)
+{
+    (void)e;
+    hide_dew_overlay();
+    s_dew_dismissed_us = esp_timer_get_time();
+}
+
+static void show_dew_warning(float temp_f, float rh, float dew_f, float need_dew_f, int rh_target)
+{
+    if (s_dew_overlay || s_root == NULL) {
+        return;
+    }
+    s_dew_overlay = lv_obj_create(s_root);
+    lv_obj_set_size(s_dew_overlay, 560, 320);
+    lv_obj_center(s_dew_overlay);
+    lv_obj_set_style_bg_color(s_dew_overlay, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(s_dew_overlay, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(s_dew_overlay, lv_color_hex(COL_GOLD), 0);
+    lv_obj_set_style_border_width(s_dew_overlay, 2, 0);
+    lv_obj_set_style_radius(s_dew_overlay, 16, 0);
+    lv_obj_set_style_pad_all(s_dew_overlay, 16, 0);
+    lv_obj_set_flex_flow(s_dew_overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_dew_overlay, 10, 0);
+    lv_obj_add_flag(s_dew_overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(s_dew_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    plain_label(s_dew_overlay, "Dew Point Warning", COL_GOLD, &lv_font_montserrat_20);
+    char message[280];
+    snprintf(message, sizeof(message),
+             "The chamber is %.1f F and %.1f%% RH. The dew point is %.1f F, below the %.1f F dew point needed for %d%% humidity. Increase the temperature or reduce the humidity target.",
+             temp_f, rh, dew_f, need_dew_f, rh_target);
+    lv_obj_t *msg = plain_label(s_dew_overlay, message, COL_TEXT, &lv_font_montserrat_14);
+    lv_obj_set_width(msg, lv_pct(100));
+    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+    settings_btn(s_dew_overlay, "DISMISS", dew_warning_dismiss, NULL, 0x1A3320);
+}
+
+static void check_dew_point_warning(void)
+{
+    const grow_session_t grow = grow_get();
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
+    const settings_t settings = settings_get();
+    const int64_t now = esp_timer_get_time();
+
+    if (grow.run != GROW_ACTIVE || !sensors.sht_valid) {
+        s_dew_low_since_us = 0;
+        return;
+    }
+
+    const float temp_f = sensors_c_to_f(sensors.temperature_c);
+    const float dew_f = dew_point_f(sensors.temperature_c, sensors.humidity_rh);
+    const float need_dew_f = dew_point_f(sensors.temperature_c, (float)settings.rh_high);
+    const bool temp_too_low = temp_f < (float)grow.profile.temp_low_f;
+    const bool humidity_short = sensors.humidity_rh < (float)settings.rh_low;
+    const bool dew_too_low = dew_f + 0.5f < need_dew_f;
+    const bool limited = temp_too_low && humidity_short && dew_too_low;
+
+    if (!limited) {
+        s_dew_low_since_us = 0;
+        return;
+    }
+    if (s_dew_low_since_us == 0) {
+        s_dew_low_since_us = now;
+        return;
+    }
+    if ((now - s_dew_low_since_us) < 180000000) {
+        return;
+    }
+    if (s_dew_overlay || s_confirm_overlay || s_ota_prompt || s_ota_progress || s_splash_active) {
+        return;
+    }
+    if (s_dew_dismissed_us > 0 && (now - s_dew_dismissed_us) < 900000000) {
+        return;
+    }
+    show_dew_warning(temp_f, sensors.humidity_rh, dew_f, need_dew_f, settings.rh_high);
+}
+
+static void hide_mister_overlay(void)
+{
+    if (s_mister_overlay) {
+        lv_obj_delete(s_mister_overlay);
+        s_mister_overlay = NULL;
+    }
+}
+
+static void mister_warning_dismiss(lv_event_t *e)
+{
+    (void)e;
+    hide_mister_overlay();
+    s_mister_warning_dismissed = true;
+}
+
+static void show_mister_warning(void)
+{
+    if (s_mister_overlay || s_root == NULL) {
+        return;
+    }
+    s_mister_overlay = lv_obj_create(s_root);
+    lv_obj_set_size(s_mister_overlay, 560, 240);
+    lv_obj_center(s_mister_overlay);
+    lv_obj_set_style_bg_color(s_mister_overlay, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(s_mister_overlay, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(s_mister_overlay, lv_color_hex(COL_GOLD), 0);
+    lv_obj_set_style_border_width(s_mister_overlay, 2, 0);
+    lv_obj_set_style_radius(s_mister_overlay, 16, 0);
+    lv_obj_set_style_pad_all(s_mister_overlay, 16, 0);
+    lv_obj_set_flex_flow(s_mister_overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_mister_overlay, 10, 0);
+    lv_obj_add_flag(s_mister_overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(s_mister_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    plain_label(s_mister_overlay, "Mister Warning", COL_GOLD, &lv_font_montserrat_20);
+    lv_obj_t *msg = plain_label(s_mister_overlay, "Mister malfunction, check water level",
+                                COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_set_width(msg, lv_pct(100));
+    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+    settings_btn(s_mister_overlay, "DISMISS", mister_warning_dismiss, NULL, 0x1A3320);
+}
+
+static void check_mister_current_warning(void)
+{
+    output_status_t outputs;
+    sensor_reading_t sensors;
+    outputs_get_status(&outputs);
+    sensors_get(&sensors);
+    const int64_t now = esp_timer_get_time();
+
+    if (!outputs.on[OUTPUT_MISTER]) {
+        s_mister_on_since_us = 0;
+        s_mister_warning_dismissed = false;
+        hide_mister_overlay();
+        return;
+    }
+    if (s_mister_on_since_us == 0) {
+        s_mister_on_since_us = now;
+    }
+    if (!sensors.ina_valid || sensors.current_ma >= (float)BOARD_MISTER_LOW_CURRENT_MA) {
+        hide_mister_overlay();
+        return;
+    }
+    if ((now - s_mister_on_since_us) < 3000000) {
+        return;
+    }
+    if (s_mister_warning_dismissed || s_mister_overlay || s_confirm_overlay ||
+        s_dew_overlay || s_ota_prompt || s_ota_progress || s_splash_active) {
+        return;
+    }
+    show_mister_warning();
+}
+
 static void show_confirm_overlay(int action, int index, const char *title, const char *message)
 {
     hide_confirm_overlay();
@@ -2838,6 +3024,53 @@ static void back_from_firmware(lv_event_t *e)
     show_settings();
 }
 
+static void back_from_crash_logs(lv_event_t *e)
+{
+    (void)e;
+    s_settings_crash = false;
+    show_settings();
+}
+
+static void open_crash_logs(lv_event_t *e)
+{
+    (void)e;
+    s_settings_crash = true;
+    show_settings();
+}
+
+static void show_crash_logs(void)
+{
+    use_settings_screen();
+    plain_label(s_body, "Crash Logs", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *hint = plain_label(s_body,
+                                 storage_sd_mounted()
+                                     ? "Unexpected restarts saved to the microSD card."
+                                     : "microSD is missing. Crash logs are kept on the controller until the card returns.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+
+    const int count = crash_log_count();
+    if (count == 0) {
+        lv_obj_t *card = settings_card(s_body, 72);
+        plain_label(card, "No crash logs recorded.", COL_ON, &lv_font_montserrat_16);
+    } else {
+        for (int i = 0; i < count; i++) {
+            crash_log_item_t item;
+            if (!crash_log_get(i, &item)) {
+                continue;
+            }
+            lv_obj_t *card = settings_card(s_body, 56);
+            char title[32];
+            snprintf(title, sizeof(title), "Crash %d", item.number);
+            lv_obj_t *name = plain_label(card, title, COL_TEXT, &lv_font_montserrat_16);
+            lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, 0);
+            lv_obj_t *when = plain_label(card, item.time, COL_GOLD, &lv_font_montserrat_14);
+            lv_obj_align(when, LV_ALIGN_RIGHT_MID, 0, 0);
+        }
+    }
+    settings_btn(s_body, "BACK", back_from_crash_logs, NULL, 0x1A3320);
+}
+
 static void fw_check_now(lv_event_t *e)
 {
     (void)e;
@@ -2952,6 +3185,10 @@ static void show_settings(void)
         show_firmware_settings();
         return;
     }
+    if (s_settings_crash) {
+        show_crash_logs();
+        return;
+    }
 
     const settings_t settings = settings_get();
     const light_cal_info_t cal = light_cal_info();
@@ -3003,6 +3240,16 @@ static void show_settings(void)
                   open_light_cal, NULL);
     settings_tile(grid, LV_SYMBOL_WARNING, "Factory Reset", "Restore chamber defaults",
                   factory_reset, NULL);
+    char crash_note[32];
+    const int crashes = crash_log_count();
+    if (crashes == 0) {
+        snprintf(crash_note, sizeof(crash_note), "No crashes recorded");
+    } else if (crashes == 1) {
+        snprintf(crash_note, sizeof(crash_note), "1 crash recorded");
+    } else {
+        snprintf(crash_note, sizeof(crash_note), "%d crashes recorded", crashes);
+    }
+    settings_tile(grid, LV_SYMBOL_WARNING, "Crash Logs", crash_note, open_crash_logs, NULL);
 }
 
 static void finish_setup(void)
@@ -3601,8 +3848,10 @@ void ui_refresh(void)
             show_settings();
         }
     }
+    check_dew_point_warning();
+    check_mister_current_warning();
     if (!s_ota_prompt && !s_settings_fw_notes && !s_ota_grow_confirm && !s_confirm_overlay &&
-        ota_mgr_should_prompt()) {
+        !s_dew_overlay && !s_mister_overlay && ota_mgr_should_prompt()) {
         show_ota_prompt();
     }
     bsp_display_unlock();

@@ -56,53 +56,53 @@ static void load_factory_one(int index, profile_t *out)
     switch (index) {
     case 0:
         fill(out, "blue_oyster", "Blue Oyster", "Pleurotus ostreatus",
-             "Gourmet", standard, 55, 65, 88, 93, 12, 45, 300, 30, 300);
+             "Gourmet", standard, 55, 65, 88, 93, 12, 45, 1800, 30, 300);
         break;
     case 1:
         fill(out, "pink_oyster", "Pink Oyster", "Pleurotus djamor",
-             "Gourmet", standard, 70, 85, 88, 93, 12, 45, 300, 30, 300);
+             "Gourmet", standard, 70, 85, 88, 93, 12, 45, 1800, 30, 300);
         break;
     case 2:
         fill(out, "lions_mane", "Lion's Mane", "Hericium erinaceus",
-             "Gourmet", standard, 60, 68, 88, 93, 12, 45, 300, 30, 300);
+             "Gourmet", standard, 60, 68, 88, 93, 12, 45, 1800, 30, 300);
         break;
     case 3:
         fill(out, "shiitake", "Shiitake", "Lentinula edodes",
-             "Gourmet", standard, 60, 70, 85, 90, 12, 30, 600, 30, 300);
+             "Gourmet", standard, 60, 70, 85, 90, 12, 30, 1800, 30, 300);
         break;
     case 4:
         fill(out, "chestnut", "Chestnut", "Pholiota adiposa",
-             "Gourmet", standard, 60, 70, 88, 93, 12, 30, 420, 30, 300);
+             "Gourmet", standard, 60, 70, 88, 93, 12, 30, 1800, 30, 300);
         break;
     case 5:
         fill(out, "king_oyster", "King Oyster", "Pleurotus eryngii",
-             "Gourmet", standard, 50, 65, 85, 90, 12, 30, 600, 20, 300);
+             "Gourmet", standard, 50, 65, 85, 90, 12, 30, 1800, 20, 300);
         break;
     case 6:
         fill(out, "turkey_tail", "Turkey Tail", "Trametes versicolor",
-             "Medicinal", standard, 55, 70, 88, 93, 12, 30, 600, 30, 300);
+             "Medicinal", standard, 55, 70, 88, 93, 12, 30, 1800, 30, 300);
         break;
     case 7:
         fill(out, "reishi", "Reishi Conk", "Ganoderma lucidum",
-             "Medicinal", standard, 75, 85, 88, 93, 12, 30, 420, 20, 300);
+             "Medicinal", standard, 75, 85, 88, 93, 12, 30, 1800, 20, 300);
         break;
     case 8:
         fill(out, "pioppino", "Pioppino", "Cyclocybe aegerita",
-             "Gourmet", standard, 60, 70, 88, 92, 12, 45, 420, 30, 300);
+             "Gourmet", standard, 60, 70, 88, 92, 12, 45, 1800, 30, 300);
         break;
     case 9:
         fill(out, "enoki", "Enoki", "Flammulina velutipes",
-             "Gourmet", standard, 45, 60, 88, 93, 10, 30, 600, 20, 300);
+             "Gourmet", standard, 45, 60, 88, 93, 10, 30, 1800, 20, 300);
         break;
     case 10:
         fill(out, "cordyceps", "Cordyceps", "Cordyceps militaris",
              "Medicinal",
              "Prefers cool-to-mild fruiting temps, moderate fresh air, and consistent moisture. Harvest when clubs are bright orange and firm.",
-             60, 70, 85, 92, 12, 30, 600, 20, 300);
+             60, 70, 85, 92, 12, 30, 1800, 20, 300);
         break;
     default:
         fill(out, "psilocybin", "Psilocybin", "Psilocybe cubensis",
-             "Specialty", shared, 60, 70, 85, 92, 12, 30, 600, 20, 300);
+             "Specialty", shared, 60, 70, 85, 92, 12, 30, 1800, 20, 300);
         break;
     }
 }
@@ -342,13 +342,25 @@ void profiles_init(void)
         profile_t user;
         memset(&user, 0, sizeof(user));
         fill(&user, cursor, "New Profile", "User profile", "Custom",
-             "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+             "User created profile.", 60, 70, 88, 93, 12, 30, 1800, 20, 300);
         if (load_saved(cursor, &user)) {
             strncpy(user.id, cursor, sizeof(user.id) - 1);
             clamp_profile(&user);
             s_profiles[s_count++] = user;
         }
         cursor = comma != NULL ? comma + 1 : NULL;
+    }
+
+    int32_t fresh_air_migrated = 0;
+    if (!storage_nvs_get_i32("fa_30m", &fresh_air_migrated) || fresh_air_migrated != 1) {
+        for (int i = 0; i < s_count; i++) {
+            if (s_profiles[i].intake_every_s != 1800) {
+                s_profiles[i].intake_every_s = 1800;
+                persist_profile(&s_profiles[i]);
+            }
+        }
+        storage_nvs_set_i32("fa_30m", 1);
+        ESP_LOGI(TAG, "Fresh air interval set to 30 min for all profiles");
     }
 
     if (storage_sd_mounted()) {
@@ -422,7 +434,7 @@ int profiles_create_user(void)
 
     profile_t user;
     fill(&user, id, "New Profile", "User profile", "Custom",
-         "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+         "User created profile.", 60, 70, 88, 93, 12, 30, 1800, 20, 300);
     s_profiles[s_count] = user;
     const int index = s_count++;
     persist_profile(&user);
@@ -479,7 +491,7 @@ bool profiles_restore(int index)
 
     profile_t user;
     fill(&user, s_profiles[index].id, "New Profile", "User profile", "Custom",
-         "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+         "User created profile.", 60, 70, 88, 93, 12, 30, 1800, 20, 300);
     return profiles_save(index, &user);
 }
 

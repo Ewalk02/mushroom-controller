@@ -268,7 +268,9 @@ void outputs_set_manual(bool manual)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_manual = manual;
     if (!manual) {
-        drive_all_low();
+        for (int i = 0; i < OUTPUT_COUNT; i++) {
+            s_manual_deadline_us[i] = 0;
+        }
     }
     xSemaphoreGive(s_lock);
 }

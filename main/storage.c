@@ -159,6 +159,7 @@ bool storage_ensure_layout(void)
         "/sdcard/myco/logs/sessions",
         "/sdcard/myco/logs/equipment",
         "/sdcard/myco/logs/faults",
+        "/sdcard/myco/logs/crashes",
         "/sdcard/myco/backups",
         "/sdcard/myco/backups/profiles",
         "/sdcard/myco/exports",

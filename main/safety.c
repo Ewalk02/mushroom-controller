@@ -1,6 +1,7 @@
 #include "safety.h"
 
 #include "control.h"
+#include "crash_log.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
@@ -26,6 +27,7 @@ static void safety_task(void *arg)
         outputs_service();
         outputs_set_mister_allowed(sensors_ina_present());
         time_mgr_poll();
+        crash_log_poll();
         if (wifi_mgr_connected()) {
             net_api_start();
         }

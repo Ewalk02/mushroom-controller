@@ -1,6 +1,7 @@
 #include "board_config.h"
 #include "bsp/esp32_p4_platform.h"
 #include "control.h"
+#include "crash_log.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -86,6 +87,7 @@ void app_main(void)
     profiles_init();
     grow_init();
     time_mgr_init();
+    crash_log_capture();
 
     sensors_init();
     outputs_set_mister_allowed(sensors_ina_present());
@@ -98,6 +100,7 @@ void app_main(void)
      * so slot 0 remains available for the microSD. */
     vTaskDelay(pdMS_TO_TICKS(200));
     storage_mount_sd();
+    crash_log_poll();
     light_cal_backup();
     profiles_init();
 

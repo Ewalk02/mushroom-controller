@@ -103,8 +103,10 @@ static lv_obj_t *s_ota_progress_bar;
 static lv_obj_t *s_ota_progress_pct;
 static lv_obj_t *s_confirm_overlay;
 static lv_obj_t *s_dew_overlay;
+static lv_obj_t *s_dew_msg;
 static int64_t s_dew_low_since_us;
 static int64_t s_dew_dismissed_us;
+static int64_t s_dew_refresh_us;
 static lv_obj_t *s_mister_overlay;
 static int64_t s_mister_on_since_us;
 static bool s_mister_warning_dismissed;
@@ -2337,7 +2339,7 @@ static void confirm_accept(lv_event_t *e)
     }
 }
 
-static float dew_point_f(float temp_c, float rh)
+static float dew_point_c(float temp_c, float rh)
 {
     if (rh < 1.0f) {
         rh = 1.0f;
@@ -2346,8 +2348,26 @@ static float dew_point_f(float temp_c, float rh)
         rh = 100.0f;
     }
     const float gamma = logf(rh / 100.0f) + (17.62f * temp_c) / (243.12f + temp_c);
-    const float dew_c = (243.12f * gamma) / (17.62f - gamma);
-    return sensors_c_to_f(dew_c);
+    return (243.12f * gamma) / (17.62f - gamma);
+}
+
+static float dew_point_f(float temp_c, float rh)
+{
+    return sensors_c_to_f(dew_point_c(temp_c, rh));
+}
+
+static float humidity_from_dew_point(float temp_c, float dew_c)
+{
+    const float gamma_d = (17.62f * dew_c) / (243.12f + dew_c);
+    const float gamma_t = (17.62f * temp_c) / (243.12f + temp_c);
+    float rh = 100.0f * expf(gamma_d - gamma_t);
+    if (rh < 0.0f) {
+        rh = 0.0f;
+    }
+    if (rh > 100.0f) {
+        rh = 100.0f;
+    }
+    return rh;
 }
 
 static void hide_dew_overlay(void)
@@ -2356,6 +2376,19 @@ static void hide_dew_overlay(void)
         lv_obj_delete(s_dew_overlay);
         s_dew_overlay = NULL;
     }
+    s_dew_msg = NULL;
+}
+
+static void set_dew_warning_text(float max_rh, float dew_f)
+{
+    if (s_dew_msg == NULL) {
+        return;
+    }
+    char message[280];
+    snprintf(message, sizeof(message),
+             "Temperature too low to reach humidity setpoint. Either increase the chamber temperature or decrease the humidity setpoint. At this temperature the highest humidity achievable is %.1f%% (dew point %.1f F).",
+             max_rh, dew_f);
+    lv_label_set_text(s_dew_msg, message);
 }
 
 static void dew_warning_dismiss(lv_event_t *e)
@@ -2365,7 +2398,7 @@ static void dew_warning_dismiss(lv_event_t *e)
     s_dew_dismissed_us = esp_timer_get_time();
 }
 
-static void show_dew_warning(float temp_f, float rh, float dew_f, float need_dew_f, int rh_target)
+static void show_dew_warning(float max_rh, float dew_f)
 {
     if (s_dew_overlay || s_root == NULL) {
         return;
@@ -2385,14 +2418,12 @@ static void show_dew_warning(float temp_f, float rh, float dew_f, float need_dew
     lv_obj_clear_flag(s_dew_overlay, LV_OBJ_FLAG_SCROLLABLE);
 
     plain_label(s_dew_overlay, "Dew Point Warning", COL_GOLD, &lv_font_montserrat_20);
-    char message[280];
-    snprintf(message, sizeof(message),
-             "The chamber is %.1f F and %.1f%% RH. The dew point is %.1f F, below the %.1f F dew point needed for %d%% humidity. Increase the temperature or reduce the humidity target.",
-             temp_f, rh, dew_f, need_dew_f, rh_target);
-    lv_obj_t *msg = plain_label(s_dew_overlay, message, COL_TEXT, &lv_font_montserrat_14);
-    lv_obj_set_width(msg, lv_pct(100));
-    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+    s_dew_msg = plain_label(s_dew_overlay, "", COL_TEXT, &lv_font_montserrat_14);
+    lv_obj_set_width(s_dew_msg, lv_pct(100));
+    lv_label_set_long_mode(s_dew_msg, LV_LABEL_LONG_WRAP);
+    set_dew_warning_text(max_rh, dew_f);
     settings_btn(s_dew_overlay, "DISMISS", dew_warning_dismiss, NULL, 0x1A3320);
+    s_dew_refresh_us = esp_timer_get_time();
 }
 
 static void check_dew_point_warning(void)
@@ -2405,16 +2436,33 @@ static void check_dew_point_warning(void)
 
     if (grow.run != GROW_ACTIVE || !sensors.sht_valid) {
         s_dew_low_since_us = 0;
+        hide_dew_overlay();
         return;
     }
 
     const float temp_f = sensors_c_to_f(sensors.temperature_c);
-    const float dew_f = dew_point_f(sensors.temperature_c, sensors.humidity_rh);
+    const float dew_c = dew_point_c(sensors.temperature_c, sensors.humidity_rh);
+    const float dew_f = sensors_c_to_f(dew_c);
     const float need_dew_f = dew_point_f(sensors.temperature_c, (float)settings.rh_high);
+    const float max_rh = humidity_from_dew_point(sensors.temperature_c, dew_c);
     const bool temp_too_low = temp_f < (float)grow.profile.temp_low_f;
     const bool humidity_short = sensors.humidity_rh < (float)settings.rh_low;
     const bool dew_too_low = dew_f + 0.5f < need_dew_f;
     const bool limited = temp_too_low && humidity_short && dew_too_low;
+
+    if (s_dew_overlay) {
+        if ((now - s_dew_refresh_us) < 60000000) {
+            return;
+        }
+        s_dew_refresh_us = now;
+        if (!limited) {
+            hide_dew_overlay();
+            s_dew_low_since_us = 0;
+            return;
+        }
+        set_dew_warning_text(max_rh, dew_f);
+        return;
+    }
 
     if (!limited) {
         s_dew_low_since_us = 0;
@@ -2433,7 +2481,7 @@ static void check_dew_point_warning(void)
     if (s_dew_dismissed_us > 0 && (now - s_dew_dismissed_us) < 900000000) {
         return;
     }
-    show_dew_warning(temp_f, sensors.humidity_rh, dew_f, need_dew_f, settings.rh_high);
+    show_dew_warning(max_rh, dew_f);
 }
 
 static void hide_mister_overlay(void)

@@ -26,6 +26,11 @@ static int64_t s_last_tick_us;
 static float s_rh_filt;
 static bool s_have_rh;
 static int s_led_pwm;
+static bool s_idle_led_on;
+static bool s_led_override_active;
+static bool s_led_override_on;
+static int64_t s_led_override_until_us;
+static grow_run_t s_last_grow_run = GROW_IDLE;
 
 static void set_fault(const char *msg)
 {
@@ -173,11 +178,36 @@ static void control_tick(void)
         return;
     }
 
-    const int light_target = led_target(&settings);
+    const grow_session_t grow = grow_get();
+    if (grow.run != s_last_grow_run) {
+        s_idle_led_on = false;
+        s_led_override_active = false;
+        s_last_grow_run = grow.run;
+    }
+
+    int light_target = 0;
+    if (grow.run == GROW_IDLE) {
+        light_target = s_idle_led_on ? settings.led_brightness : 0;
+        s_status.led_override = false;
+        s_status.led_override_remain_s = 0;
+    } else {
+        if (s_led_override_active && now >= s_led_override_until_us) {
+            s_led_override_active = false;
+        }
+        if (s_led_override_active) {
+            light_target = s_led_override_on ? settings.led_brightness : 0;
+            s_status.led_override = true;
+            s_status.led_override_remain_s = (int)((s_led_override_until_us - now + 999999) / 1000000);
+        } else {
+            light_target = led_target(&settings);
+            s_status.led_override = false;
+            s_status.led_override_remain_s = 0;
+        }
+    }
     const int led_pwm = led_drive_for_light(light_target, &sensors);
 
     if (!grow_is_controlling()) {
-        s_status.state = grow_get().run == GROW_PAUSED ? APP_GROW_PAUSED : APP_IDLE;
+        s_status.state = grow.run == GROW_PAUSED ? APP_GROW_PAUSED : APP_IDLE;
         apply_outputs(false, false, false, false, led_pwm);
         return;
     }
@@ -336,6 +366,25 @@ void control_set_manual(bool manual)
     s_manual = manual;
     outputs_set_manual(manual);
     outputs_set_spare_allowed(manual);
+}
+
+void control_toggle_home_led(void)
+{
+    if (s_manual || s_maintenance) {
+        return;
+    }
+
+    const grow_session_t grow = grow_get();
+    if (grow.run == GROW_IDLE) {
+        s_idle_led_on = !s_idle_led_on;
+        s_led_override_active = false;
+        return;
+    }
+
+    const bool currently_on = s_led_override_active ? s_led_override_on : s_status.led;
+    s_led_override_on = !currently_on;
+    s_led_override_active = true;
+    s_led_override_until_us = esp_timer_get_time() + 15000000;
 }
 
 control_status_t control_get(void)

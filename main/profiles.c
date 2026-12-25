@@ -100,9 +100,76 @@ static void load_factory_one(int index, profile_t *out)
              "Prefers cool-to-mild fruiting temps, moderate fresh air, and consistent moisture. Harvest when clubs are bright orange and firm.",
              60, 70, 85, 92, 12, 30, 1800, 20, 300);
         break;
-    default:
+    case 11:
         fill(out, "psilocybin", "Psilocybin", "Psilocybe cubensis",
              "Specialty", shared, 60, 70, 85, 92, 12, 30, 1800, 20, 300);
+        break;
+    case 12:
+        fill(out, "golden_oyster", "Golden Oyster", "Pleurotus citrinopileatus",
+             "Gourmet",
+             "Warm-loving oyster; high fresh-air demand. Monitor cap shape and avoid wet surfaces.",
+             70, 80, 90, 95, 12, 45, 1800, 30, 300);
+        break;
+    case 13:
+        fill(out, "phoenix", "Phoenix Oyster", "Pleurotus pulmonarius",
+             "Gourmet",
+             "Warm-weather oyster; frequent fresh air helps prevent elongated stems and small caps.",
+             65, 75, 85, 90, 12, 45, 1800, 30, 300);
+        break;
+    case 14:
+        fill(out, "elm_oyster", "Elm Oyster", "Hypsizygus ulmarius",
+             "Gourmet",
+             "Hardwood decomposer; oyster-like common name, but not a Pleurotus species.",
+             60, 75, 90, 95, 12, 45, 1800, 30, 300);
+        break;
+    case 15:
+        fill(out, "maitake", "Maitake", "Grifola frondosa",
+             "Medicinal",
+             "Advanced hardwood species; pinning and mature fronds need different RH; cool temperatures.",
+             50, 60, 85, 95, 12, 30, 1800, 20, 300);
+        out->fruit_days = 14;
+        break;
+    case 16:
+        fill(out, "nameko", "Nameko", "Pholiota microspora",
+             "Gourmet",
+             "Cool fruiting; amber, naturally glossy caps require steady high humidity without direct drafts.",
+             55, 65, 90, 95, 12, 30, 1800, 20, 300);
+        break;
+    case 17:
+        fill(out, "beech_shimeji", "Beech / Shimeji", "Hypsizygus marmoreus",
+             "Gourmet",
+             "Advanced, cool-fruiting shimeji; long maturation and careful temperature control required.",
+             55, 60, 90, 95, 12, 30, 1800, 20, 300);
+        out->pin_days = 9;
+        out->fruit_days = 12;
+        break;
+    case 18:
+        fill(out, "wood_ear", "Wood Ear", "Auricularia cornea",
+             "Gourmet",
+             "Warm-climate jelly fungus on hardwood; needs moisture and air exchange without drying.",
+             72, 86, 80, 90, 12, 30, 1800, 20, 300);
+        break;
+    case 19:
+        fill(out, "white_button", "White Button", "Agaricus bisporus",
+             "Specialty",
+             "Compost-and-casing crop rather than a sawdust block; fruiting requires cool temperatures.",
+             60, 66, 85, 90, 0, 30, 1800, 20, 300);
+        out->led_brightness = 0;
+        break;
+    case 20:
+        fill(out, "shaggy_mane", "Shaggy Mane", "Coprinus comatus",
+             "Specialty",
+             "Advanced compost/casing crop; fruiting bodies deteriorate rapidly after harvest.",
+             61, 70, 80, 90, 10, 30, 1800, 20, 300);
+        out->fruit_days = 5;
+        break;
+    default:
+        fill(out, "almond", "Almond Agaricus", "Agaricus subrufescens",
+             "Specialty",
+             "Warm compost-and-casing Agaricus; no required LED photoperiod; fruiting RH ~80-85%.",
+             72, 77, 80, 85, 0, 30, 1800, 20, 300);
+        out->led_brightness = 0;
+        out->fruit_days = 12;
         break;
     }
 }
@@ -246,7 +313,7 @@ static bool persist_profile(const profile_t *p)
 
 static void persist_user_ids(void)
 {
-    char list[128] = {0};
+    char list[1024] = {0};
     for (int i = PROFILE_BUILTIN; i < s_count; i++) {
         if (list[0] != '\0') {
             strncat(list, ",", sizeof(list) - strlen(list) - 1);
@@ -331,7 +398,7 @@ void profiles_init(void)
         }
     }
 
-    char ids[128] = {0};
+    char ids[1024] = {0};
     storage_nvs_get_str("user_ids", ids, sizeof(ids));
     char *cursor = ids;
     while (cursor != NULL && *cursor != '\0' && s_count < PROFILE_MAX) {

@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define PROFILE_BUILTIN 12
-#define PROFILE_MAX 20
+#define PROFILE_BUILTIN 22
+#define PROFILE_MAX 100
 #define PROFILE_BACKUP_MAX 8
 #define PROFILE_BACKUP_NAME 24
 

@@ -819,7 +819,11 @@ static void refresh_home(void)
         lv_label_set_text(s_eq_note[2], "");
     }
     lv_label_set_text_fmt(s_eq_state[3], "Set %d%%", control.light_setpoint);
-    lv_label_set_text_fmt(s_eq_note[3], "PWM %d%%", control.led_pwm);
+    if (control.led_override && control.led_override_remain_s > 0) {
+        lv_label_set_text_fmt(s_eq_note[3], "%ds then auto", control.led_override_remain_s);
+    } else {
+        lv_label_set_text_fmt(s_eq_note[3], "PWM %d%%", control.led_pwm);
+    }
 
     if (growing) {
         const int stage_day = day > 0 ? day : 1;
@@ -918,6 +922,13 @@ static void home_open_grow(lv_event_t *e)
 {
     (void)e;
     show_grow();
+}
+
+static void home_led_toggle(lv_event_t *e)
+{
+    (void)e;
+    control_toggle_home_led();
+    refresh_home();
 }
 
 static void show_home(void)
@@ -1045,6 +1056,8 @@ static void show_home(void)
         lv_obj_set_style_text_align(s_eq_state[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_align(s_eq_note[i], LV_TEXT_ALIGN_CENTER, 0);
     }
+    lv_obj_add_flag(s_eq_card[3], LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_eq_card[3], home_led_toggle, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *prog = glass_card(s_body, 368, 168, 424, 88);
     lv_obj_t *prog_cap = plain_label(prog, "Grow Progress", COL_TEXT, &lv_font_montserrat_14);
@@ -2057,6 +2070,8 @@ static void refresh_manual(void)
     output_status_t outputs;
     outputs_get_status(&outputs);
     const settings_t settings = settings_get();
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
     for (int i = 0; i < OUTPUT_COUNT; i++) {
         if (s_ctrl_tile[i] == NULL || s_ctrl_state[i] == NULL) {
             continue;
@@ -2071,6 +2086,12 @@ static void refresh_manual(void)
         }
         if (i == OUTPUT_MISTER && !outputs.mister_allowed) {
             lv_label_set_text(s_ctrl_note[i], "Blocked: no INA219");
+        } else if (i == OUTPUT_MISTER && on) {
+            if (sensors.ina_valid) {
+                lv_label_set_text_fmt(s_ctrl_note[i], "%.0f mA", sensors.current_ma);
+            } else {
+                lv_label_set_text(s_ctrl_note[i], "No current reading");
+            }
         } else if (i == OUTPUT_CIRCULATION2 && !settings.circ2_installed) {
             lv_label_set_text(s_ctrl_note[i], "Not marked installed");
         } else if (i == OUTPUT_LED) {

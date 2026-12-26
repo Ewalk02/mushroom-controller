@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define PROFILE_BUILTIN 12
-#define PROFILE_MAX 20
+#define PROFILE_BUILTIN 22
+#define PROFILE_MAX 100
 #define PROFILE_BACKUP_MAX 8
 #define PROFILE_BACKUP_NAME 24
 
@@ -19,6 +19,7 @@ typedef struct {
     int rh_low;
     int rh_high;
     int light_hours;
+    int light_start_min;
     int led_brightness;
     int intake_on_s;
     int intake_every_s;

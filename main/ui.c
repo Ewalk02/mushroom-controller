@@ -1,13 +1,16 @@
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "board_config.h"
 #include "bsp/display.h"
 #include "bsp/esp32_p4_platform.h"
 #include "control.h"
+#include "crash_log.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -16,12 +19,14 @@
 #include "fw_version.h"
 #include "logger.h"
 #include "lvgl.h"
+#include "ntfy.h"
 #include "ota_mgr.h"
 #include "outputs.h"
 #include "profiles.h"
 #include "sensors.h"
 #include "settings.h"
 #include "storage.h"
+#include "thingspeak.h"
 #include "time_mgr.h"
 #include "ui_assets.h"
 #include "wifi_mgr.h"
@@ -80,6 +85,24 @@ static char s_hist_status[96];
 static char s_fw_status_seen[96];
 static bool s_settings_fw;
 static bool s_settings_fw_notes;
+static bool s_settings_crash;
+static bool s_settings_thingspeak;
+static bool s_settings_ntfy;
+static lv_obj_t *s_ts_status;
+static lv_obj_t *s_ts_channel;
+static lv_obj_t *s_ts_key;
+static char s_ts_channel_edit[THINGSPEAK_CHANNEL_MAX];
+static char s_ts_key_edit[THINGSPEAK_KEY_MAX];
+static bool s_ts_enable_after_save;
+static char s_ts_seen[256];
+static lv_obj_t *s_ntfy_status;
+static lv_obj_t *s_ntfy_topic;
+static lv_obj_t *s_ntfy_token;
+static char s_ntfy_topic_edit[NTFY_TOPIC_MAX];
+static char s_ntfy_token_edit[NTFY_TOKEN_MAX];
+static bool s_ntfy_enable_after_save;
+static int s_ntfy_repeat_edit;
+static char s_ntfy_seen[256];
 static bool s_ota_prompt;
 static bool s_ota_grow_confirm;
 static bool s_ota_progress;
@@ -89,6 +112,14 @@ static lv_obj_t *s_ota_progress_lab;
 static lv_obj_t *s_ota_progress_bar;
 static lv_obj_t *s_ota_progress_pct;
 static lv_obj_t *s_confirm_overlay;
+static lv_obj_t *s_dew_overlay;
+static lv_obj_t *s_dew_msg;
+static int64_t s_dew_low_since_us;
+static int64_t s_dew_dismissed_us;
+static int64_t s_dew_refresh_us;
+static lv_obj_t *s_mister_overlay;
+static int64_t s_mister_on_since_us;
+static bool s_mister_warning_dismissed;
 static lv_obj_t *s_confirm_btn;
 static lv_timer_t *s_confirm_arm_timer;
 static int s_confirm_action;
@@ -103,6 +134,13 @@ static char s_pass[65];
 static char s_ssid[33];
 static lv_obj_t *s_pass_ta;
 static lv_obj_t *s_kb;
+static lv_obj_t *s_kb_fit;
+static int32_t s_kb_fit_h;
+static bool s_kb_fit_saved;
+static lv_obj_t *s_kb_moved;
+static int32_t s_kb_moved_y;
+static int32_t s_kb_body_pad;
+static bool s_kb_body_padded;
 static bool s_setup_from_settings;
 static wifi_scan_item_t s_scan[WIFI_SCAN_MAX];
 static int s_scan_count;
@@ -123,14 +161,22 @@ static lv_obj_t *s_species_name;
 static lv_obj_t *s_species_sci;
 static lv_obj_t *s_species_meta;
 static lv_obj_t *s_stage_pill;
+static lv_obj_t *s_hum_card;
 static lv_obj_t *s_hum_arc;
 static lv_obj_t *s_hum_val;
 static lv_obj_t *s_hum_tgt;
+static lv_obj_t *s_tmp_card;
 static lv_obj_t *s_tmp_arc;
 static lv_obj_t *s_tmp_val;
 static lv_obj_t *s_tmp_tgt;
+static lv_obj_t *s_lux_card;
 static lv_obj_t *s_lux_arc;
 static lv_obj_t *s_lux_val;
+static lv_timer_t *s_alert_flash_timer;
+static bool s_alert_flash_on;
+static bool s_hum_alert;
+static bool s_tmp_alert;
+static bool s_lux_alert;
 static lv_obj_t *s_eq_card[4];
 static lv_obj_t *s_eq_state[4];
 static lv_obj_t *s_eq_note[4];
@@ -141,6 +187,40 @@ static lv_obj_t *s_event_val[3];
 static lv_obj_t *s_sys_val[5];
 static lv_obj_t *s_pause_lab;
 static lv_obj_t *s_pause_icon;
+
+enum {
+    CONFIRM_NONE = 0,
+    CONFIRM_FACTORY,
+    CONFIRM_BACKUP,
+    CONFIRM_CIRC2,
+    CONFIRM_RESTORE,
+    CONFIRM_SKIP,
+    CONFIRM_AUTOCHECK,
+    CONFIRM_REMIND,
+    CONFIRM_INSTALL,
+    CONFIRM_INSTALL_SD,
+    CONFIRM_DELETE_PROFILE,
+    CONFIRM_RESTORE_BACKUP,
+    CONFIRM_LIGHT_CAL,
+    CONFIRM_LIGHT_RESET,
+    CONFIRM_TS_SAVE,
+    CONFIRM_TS_ENABLE,
+    CONFIRM_TS_DISABLE,
+    CONFIRM_TS_CLEAR,
+    CONFIRM_TS_SEND,
+    CONFIRM_NTFY_SAVE,
+    CONFIRM_NTFY_ENABLE,
+    CONFIRM_NTFY_DISABLE,
+    CONFIRM_NTFY_CLEAR,
+    CONFIRM_NTFY_TEST,
+    CONFIRM_NTFY_ALL_ON,
+    CONFIRM_NTFY_ALL_OFF,
+    CONFIRM_NTFY_ALERT,
+    CONFIRM_NTFY_REPEAT,
+    CONFIRM_PAUSE,
+    CONFIRM_RESUME,
+    CONFIRM_STOP,
+};
 
 static void show_home(void);
 static void show_grow(void);
@@ -155,12 +235,31 @@ static void show_ota_prompt(void);
 static void show_ota_notes(bool from_prompt);
 static void show_firmware_settings(void);
 static void hide_confirm_overlay(void);
+static void show_confirm_overlay(int action, int index, const char *title, const char *message);
+static void hide_dew_overlay(void);
+static void check_dew_point_warning(void);
+static void check_mister_current_warning(void);
 static void request_install_update(void);
 static void request_delete_profile(lv_event_t *e);
 static lv_obj_t *settings_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *user, uint32_t bg);
+static void restore_keyboard_fit(void);
+static void format_local_hm(char *out, size_t len, int minutes);
+
+static void stop_alert_flash(void)
+{
+    if (s_alert_flash_timer) {
+        lv_timer_delete(s_alert_flash_timer);
+        s_alert_flash_timer = NULL;
+    }
+    s_alert_flash_on = true;
+    s_hum_alert = false;
+    s_tmp_alert = false;
+    s_lux_alert = false;
+}
 
 static void clear_home_refs(void)
 {
+    stop_alert_flash();
     s_home_active = false;
     s_ctrl_active = false;
     s_clock = NULL;
@@ -172,12 +271,15 @@ static void clear_home_refs(void)
     s_species_sci = NULL;
     s_species_meta = NULL;
     s_stage_pill = NULL;
+    s_hum_card = NULL;
     s_hum_arc = NULL;
     s_hum_val = NULL;
     s_hum_tgt = NULL;
+    s_tmp_card = NULL;
     s_tmp_arc = NULL;
     s_tmp_val = NULL;
     s_tmp_tgt = NULL;
+    s_lux_card = NULL;
     s_lux_arc = NULL;
     s_lux_val = NULL;
     memset(s_eq_card, 0, sizeof(s_eq_card));
@@ -195,6 +297,28 @@ static void clear_home_refs(void)
     memset(s_ctrl_note, 0, sizeof(s_ctrl_note));
 }
 
+static void leave_settings_views(void)
+{
+    s_settings_restore = false;
+    s_settings_restore_list = false;
+    s_settings_light_cal = false;
+    s_settings_fw = false;
+    s_settings_fw_notes = false;
+    s_settings_crash = false;
+    s_settings_thingspeak = false;
+    s_settings_ntfy = false;
+    s_cal_live = NULL;
+    s_cal_scale = NULL;
+    s_ts_status = NULL;
+    s_ts_channel = NULL;
+    s_ts_key = NULL;
+    s_ts_seen[0] = '\0';
+    s_ntfy_status = NULL;
+    s_ntfy_topic = NULL;
+    s_ntfy_token = NULL;
+    s_ntfy_seen[0] = '\0';
+}
+
 static void clear_body(void)
 {
     clear_home_refs();
@@ -202,11 +326,19 @@ static void clear_body(void)
     s_ota_progress_lab = NULL;
     s_ota_progress_bar = NULL;
     s_ota_progress_pct = NULL;
+    s_cal_live = NULL;
+    s_cal_scale = NULL;
+    s_ts_status = NULL;
+    s_ts_channel = NULL;
+    s_ts_key = NULL;
+    s_backup_name = NULL;
     hide_confirm_overlay();
+    restore_keyboard_fit();
     if (s_body) {
         lv_obj_clean(s_body);
     }
     if (s_kb) {
+        lv_keyboard_set_textarea(s_kb, NULL);
         lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -221,11 +353,19 @@ static lv_obj_t *add_label(lv_obj_t *parent, const char *text, uint32_t color)
     return label;
 }
 
+static void keep_button_color(lv_obj_t *btn)
+{
+    /* LVGL's default theme washes disabled buttons toward grey. Keep the
+     * resting color until the user actually presses the button. */
+    lv_obj_set_style_recolor_opa(btn, LV_OPA_TRANSP, LV_STATE_DISABLED);
+}
+
 static lv_obj_t *add_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, void *user)
 {
     lv_obj_t *btn = lv_button_create(parent);
     lv_obj_set_height(btn, 40);
     lv_obj_set_style_bg_color(btn, lv_color_hex(COL_ACCENT), 0);
+    keep_button_color(btn);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user);
     lv_obj_t *label = lv_label_create(btn);
     lv_label_set_text(label, text);
@@ -233,26 +373,39 @@ static lv_obj_t *add_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb, v
     return btn;
 }
 
-static void nav_home(lv_event_t *e) { (void)e; show_home(); }
-static void nav_grow(lv_event_t *e) { (void)e; s_grow_detail = false; s_grow_edit = false; s_grow_backup = false; show_grow(); }
+static void nav_home(lv_event_t *e)
+{
+    (void)e;
+    leave_settings_views();
+    show_home();
+}
+static void nav_grow(lv_event_t *e)
+{
+    (void)e;
+    leave_settings_views();
+    s_grow_detail = false;
+    s_grow_edit = false;
+    s_grow_backup = false;
+    show_grow();
+}
 static void nav_hist(lv_event_t *e)
 {
     (void)e;
+    leave_settings_views();
     s_hist_detail = false;
     s_hist_id[0] = '\0';
     show_history();
 }
-static void nav_man(lv_event_t *e) { (void)e; show_manual(); }
+static void nav_man(lv_event_t *e)
+{
+    (void)e;
+    leave_settings_views();
+    show_manual();
+}
 static void nav_set(lv_event_t *e)
 {
     (void)e;
-    s_settings_restore = false;
-    s_settings_restore_list = false;
-    s_settings_light_cal = false;
-    s_cal_live = NULL;
-    s_cal_scale = NULL;
-    s_settings_fw = false;
-    s_settings_fw_notes = false;
+    leave_settings_views();
     show_settings();
 }
 
@@ -373,7 +526,20 @@ static lv_obj_t *glass_card(lv_obj_t *parent, int x, int y, int w, int h)
     lv_obj_set_style_pad_all(card, 8, 0);
     lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_clip_corner(card, true, 0);
     return card;
+}
+
+static lv_obj_t *place_photo(lv_obj_t *parent, const lv_image_dsc_t *src, int size, int radius)
+{
+    lv_obj_t *img = lv_image_create(parent);
+    lv_image_set_src(img, src);
+    lv_obj_set_size(img, size, size);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+    lv_obj_set_style_radius(img, radius, 0);
+    lv_obj_set_style_clip_corner(img, true, 0);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    return img;
 }
 
 static lv_obj_t *plain_label(lv_obj_t *parent, const char *text, uint32_t color, const lv_font_t *font)
@@ -447,6 +613,95 @@ static int grow_day_number(const grow_session_t *grow)
     return (int)((now - (time_t)grow->start_epoch) / 86400) + 1;
 }
 
+static void set_tile_alert(lv_obj_t *card, bool alert)
+{
+    if (card == NULL) {
+        return;
+    }
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_outline_pad(card, 0, 0);
+    if (alert && s_alert_flash_on) {
+        lv_obj_set_style_border_color(card, lv_color_hex(COL_GOLD), 0);
+        lv_obj_set_style_outline_width(card, 2, 0);
+        lv_obj_set_style_outline_color(card, lv_color_hex(COL_GOLD), 0);
+        lv_obj_set_style_outline_opa(card, LV_OPA_COVER, 0);
+        return;
+    }
+    lv_obj_set_style_border_color(card, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_outline_width(card, 0, 0);
+    lv_obj_set_style_outline_opa(card, LV_OPA_TRANSP, 0);
+}
+
+static void apply_tile_alerts(void)
+{
+    set_tile_alert(s_hum_card, s_hum_alert);
+    set_tile_alert(s_tmp_card, s_tmp_alert);
+    set_tile_alert(s_lux_card, s_lux_alert);
+}
+
+static void alert_flash_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!s_home_active) {
+        return;
+    }
+    s_alert_flash_on = !s_alert_flash_on;
+    apply_tile_alerts();
+}
+
+static void start_alert_flash(void)
+{
+    s_alert_flash_on = true;
+    if (s_alert_flash_timer == NULL) {
+        s_alert_flash_timer = lv_timer_create(alert_flash_tick, 500, NULL);
+    } else {
+        lv_timer_set_period(s_alert_flash_timer, 500);
+        lv_timer_reset(s_alert_flash_timer);
+    }
+}
+
+static void environment_status(char *out, size_t len, uint32_t *color,
+                              const sensor_reading_t *sensors, const settings_t *settings,
+                              const grow_session_t *grow, const control_status_t *control)
+{
+    if (control->fault[0]) {
+        snprintf(out, len, "%s", control->fault);
+        *color = COL_FAULT;
+        return;
+    }
+    if (!sensors->sht_valid) {
+        snprintf(out, len, "No sensor");
+        *color = COL_GOLD;
+        return;
+    }
+    if (sensors->humidity_rh < (float)settings->rh_low) {
+        snprintf(out, len, "RH low");
+        *color = COL_GOLD;
+        return;
+    }
+    if (sensors->humidity_rh > (float)settings->rh_high) {
+        snprintf(out, len, "RH high");
+        *color = COL_GOLD;
+        return;
+    }
+    if (grow->run != GROW_IDLE) {
+        const float temp_f = sensors_c_to_f(sensors->temperature_c);
+        if (temp_f < (float)grow->profile.temp_low_f) {
+            snprintf(out, len, "Temp low");
+            *color = COL_GOLD;
+            return;
+        }
+        if (temp_f > (float)grow->profile.temp_high_f) {
+            snprintf(out, len, "Temp high");
+            *color = COL_GOLD;
+            return;
+        }
+    }
+    snprintf(out, len, "Normal");
+    *color = COL_ON;
+}
+
 static void led_event_text(char *out, size_t len)
 {
     const settings_t settings = settings_get();
@@ -516,9 +771,9 @@ static void refresh_home(void)
     const bool growing = grow.run != GROW_IDLE;
     const int day = grow_day_number(&grow);
     lv_image_set_src(s_species_img, ui_assets_thumb(growing ? grow.profile.id : "lions_mane"));
-    lv_obj_set_size(s_species_img, 84, 84);
+    lv_obj_set_size(s_species_img, 90, 90);
     lv_image_set_inner_align(s_species_img, LV_IMAGE_ALIGN_COVER);
-    lv_obj_align(s_species_img, LV_ALIGN_LEFT_MID, 2, 0);
+    lv_obj_align(s_species_img, LV_ALIGN_LEFT_MID, 0, 0);
     if (growing) {
         lv_label_set_text(s_species_name, grow.profile.name);
         lv_label_set_text(s_species_sci, grow.profile.scientific);
@@ -541,10 +796,18 @@ static void refresh_home(void)
         lv_label_set_text(s_stage_pill, "Idle");
     }
 
+    bool rh_alert = false;
+    bool temp_alert = false;
+    bool light_alert = false;
     if (sensors.sht_valid) {
         const int rh = (int)(sensors.humidity_rh + 0.5f);
+        const bool rh_ok = sensors.humidity_rh >= (float)settings.rh_low &&
+                           sensors.humidity_rh <= (float)settings.rh_high;
+        rh_alert = !rh_ok;
         lv_arc_set_value(s_hum_arc, rh < 0 ? 0 : (rh > 100 ? 100 : rh));
         lv_label_set_text_fmt(s_hum_val, "%.1f%%", sensors.humidity_rh);
+        lv_obj_set_style_text_color(s_hum_val, lv_color_hex(rh_ok ? COL_TEXT : COL_GOLD), 0);
+        lv_obj_set_style_arc_color(s_hum_arc, lv_color_hex(rh_ok ? COL_ON : COL_GOLD), LV_PART_INDICATOR);
         const float temp_f = sensors_c_to_f(sensors.temperature_c);
         int temp_pct = (int)(((temp_f - 40.0f) * 100.0f) / 50.0f);
         if (temp_pct < 0) {
@@ -555,11 +818,19 @@ static void refresh_home(void)
         }
         lv_arc_set_value(s_tmp_arc, temp_pct);
         lv_label_set_text_fmt(s_tmp_val, "%.1f F", temp_f);
+        const bool temp_ok = !growing ||
+                             (temp_f >= (float)grow.profile.temp_low_f &&
+                              temp_f <= (float)grow.profile.temp_high_f);
+        temp_alert = !temp_ok;
+        lv_obj_set_style_text_color(s_tmp_val, lv_color_hex(temp_ok ? COL_TEXT : COL_GOLD), 0);
+        lv_obj_set_style_arc_color(s_tmp_arc, lv_color_hex(temp_ok ? COL_TEAL : COL_GOLD), LV_PART_INDICATOR);
     } else {
         lv_arc_set_value(s_hum_arc, 0);
         lv_arc_set_value(s_tmp_arc, 0);
         lv_label_set_text(s_hum_val, "--");
         lv_label_set_text(s_tmp_val, "--");
+        lv_obj_set_style_text_color(s_hum_val, lv_color_hex(COL_TEXT), 0);
+        lv_obj_set_style_text_color(s_tmp_val, lv_color_hex(COL_TEXT), 0);
     }
     lv_label_set_text_fmt(s_hum_tgt, "%d-%d%%", settings.rh_low, settings.rh_high);
     if (growing) {
@@ -570,6 +841,14 @@ static void refresh_home(void)
 
     lv_arc_set_value(s_lux_arc, sensors.light_percent);
     lv_label_set_text_fmt(s_lux_val, "%d%%", sensors.light_percent);
+    if (sensors.light_present && control.light_setpoint > 0) {
+        const int delta = sensors.light_percent - control.light_setpoint;
+        light_alert = delta > 5 || delta < -5;
+    }
+    s_hum_alert = rh_alert;
+    s_tmp_alert = temp_alert;
+    s_lux_alert = light_alert;
+    apply_tile_alerts();
 
     const bool eq_on[4] = {
         outputs.on[OUTPUT_MISTER],
@@ -590,7 +869,11 @@ static void refresh_home(void)
         lv_label_set_text(s_eq_note[2], "");
     }
     lv_label_set_text_fmt(s_eq_state[3], "Set %d%%", control.light_setpoint);
-    lv_label_set_text_fmt(s_eq_note[3], "PWM %d%%", control.led_pwm);
+    if (control.led_override && control.led_override_remain_s > 0) {
+        lv_label_set_text_fmt(s_eq_note[3], "%ds then auto", control.led_override_remain_s);
+    } else {
+        lv_label_set_text_fmt(s_eq_note[3], "PWM %d%%", control.led_pwm);
+    }
 
     if (growing) {
         const int stage_day = day > 0 ? day : 1;
@@ -626,8 +909,11 @@ static void refresh_home(void)
     led_event_text(event, sizeof(event));
     lv_label_set_text(s_event_val[2], event);
 
-    lv_label_set_text(s_sys_val[0], control.fault[0] ? control.fault : "Normal");
-    lv_obj_set_style_text_color(s_sys_val[0], lv_color_hex(control.fault[0] ? COL_FAULT : COL_ON), 0);
+    char env_status[24];
+    uint32_t env_color = COL_ON;
+    environment_status(env_status, sizeof(env_status), &env_color, &sensors, &settings, &grow, &control);
+    lv_label_set_text(s_sys_val[0], env_status);
+    lv_obj_set_style_text_color(s_sys_val[0], lv_color_hex(env_color), 0);
     lv_label_set_text(s_sys_val[1], sensors.sht_valid ? "Online" : "Offline");
     lv_obj_set_style_text_color(s_sys_val[1], lv_color_hex(sensors.sht_valid ? COL_ON : COL_GOLD), 0);
     if (sensors.ina_valid) {
@@ -664,16 +950,19 @@ static void refresh_home(void)
 static void home_pause(lv_event_t *e)
 {
     (void)e;
-    const grow_session_t grow = grow_get();
-    if (grow.run == GROW_ACTIVE) {
-        grow_pause();
-    } else if (grow.run == GROW_PAUSED) {
-        grow_resume();
-    } else {
-        show_grow();
+    if (s_confirm_overlay) {
         return;
     }
-    refresh_home();
+    const grow_session_t grow = grow_get();
+    if (grow.run == GROW_ACTIVE) {
+        show_confirm_overlay(CONFIRM_PAUSE, 0, "Confirm Pause",
+                             "Pause the active grow? Chamber outputs will turn off until you resume.");
+    } else if (grow.run == GROW_PAUSED) {
+        show_confirm_overlay(CONFIRM_RESUME, 0, "Confirm Resume",
+                             "Resume the paused grow and restore automatic chamber control?");
+    } else {
+        show_grow();
+    }
 }
 
 static void home_edit(lv_event_t *e)
@@ -688,8 +977,16 @@ static void home_open_grow(lv_event_t *e)
     show_grow();
 }
 
+static void home_led_toggle(lv_event_t *e)
+{
+    (void)e;
+    control_toggle_home_led();
+    refresh_home();
+}
+
 static void show_home(void)
 {
+    leave_settings_views();
     control_set_manual(false);
     s_connecting = false;
     set_nav_visible(true);
@@ -731,29 +1028,25 @@ static void show_home(void)
     lv_obj_set_style_text_align(s_date, LV_TEXT_ALIGN_RIGHT, 0);
 
     lv_obj_t *species = glass_card(s_body, 8, 50, 292, 112);
+    lv_obj_set_style_pad_all(species, 10, 0);
     lv_obj_add_flag(species, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(species, home_open_grow, LV_EVENT_CLICKED, NULL);
-    s_species_img = lv_image_create(species);
-    lv_image_set_src(s_species_img, ui_assets_thumb("lions_mane"));
-    lv_obj_set_size(s_species_img, 84, 84);
-    lv_image_set_inner_align(s_species_img, LV_IMAGE_ALIGN_COVER);
-    lv_obj_align(s_species_img, LV_ALIGN_LEFT_MID, 2, 0);
-    lv_obj_set_style_radius(s_species_img, 8, 0);
-    lv_obj_set_style_clip_corner(s_species_img, true, 0);
+    s_species_img = place_photo(species, ui_assets_thumb("lions_mane"), 90, 8);
+    lv_obj_align(s_species_img, LV_ALIGN_LEFT_MID, 0, 0);
     s_species_name = plain_label(species, "No Active Grow", COL_TEXT, &lv_font_montserrat_18);
-    lv_obj_set_pos(s_species_name, 96, 4);
-    lv_obj_set_width(s_species_name, 172);
+    lv_obj_set_pos(s_species_name, 102, 4);
+    lv_obj_set_width(s_species_name, 166);
     lv_label_set_long_mode(s_species_name, LV_LABEL_LONG_DOT);
     s_species_sci = plain_label(species, "", COL_MUTED, &lv_font_montserrat_12);
-    lv_obj_set_pos(s_species_sci, 96, 28);
-    lv_obj_set_width(s_species_sci, 172);
+    lv_obj_set_pos(s_species_sci, 102, 28);
+    lv_obj_set_width(s_species_sci, 166);
     lv_label_set_long_mode(s_species_sci, LV_LABEL_LONG_DOT);
     s_species_meta = plain_label(species, "", COL_ON, &lv_font_montserrat_12);
-    lv_obj_set_pos(s_species_meta, 96, 50);
+    lv_obj_set_pos(s_species_meta, 102, 50);
     lv_obj_t *stage_cap = plain_label(species, "Stage:", COL_MUTED, &lv_font_montserrat_12);
-    lv_obj_set_pos(stage_cap, 96, 74);
+    lv_obj_set_pos(stage_cap, 102, 74);
     s_stage_pill = plain_label(species, "Idle", 0x06210C, &lv_font_montserrat_12);
-    lv_obj_set_pos(s_stage_pill, 142, 72);
+    lv_obj_set_pos(s_stage_pill, 148, 72);
     lv_obj_set_style_bg_color(s_stage_pill, lv_color_hex(COL_ON), 0);
     lv_obj_set_style_bg_opa(s_stage_pill, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_stage_pill, 10, 0);
@@ -761,6 +1054,7 @@ static void show_home(void)
     lv_obj_set_style_pad_ver(s_stage_pill, 2, 0);
 
     lv_obj_t *hum = glass_card(s_body, 306, 50, 158, 112);
+    s_hum_card = hum;
     s_hum_arc = make_arc(hum, COL_ON);
     lv_obj_set_pos(s_hum_arc, -6, 14);
     lv_obj_t *hum_cap = plain_label(hum, "Humidity", COL_MUTED, &lv_font_montserrat_12);
@@ -773,6 +1067,7 @@ static void show_home(void)
     lv_obj_set_pos(hum_note, 76, 72);
 
     lv_obj_t *tmp = glass_card(s_body, 470, 50, 158, 112);
+    s_tmp_card = tmp;
     s_tmp_arc = make_arc(tmp, COL_TEAL);
     lv_obj_set_pos(s_tmp_arc, -6, 14);
     lv_obj_t *tmp_cap = plain_label(tmp, "Temp", COL_MUTED, &lv_font_montserrat_12);
@@ -785,6 +1080,7 @@ static void show_home(void)
     lv_obj_set_pos(tmp_note, 76, 72);
 
     lv_obj_t *lux = glass_card(s_body, 634, 50, 158, 112);
+    s_lux_card = lux;
     s_lux_arc = make_arc(lux, COL_GOLD);
     lv_obj_set_pos(s_lux_arc, -6, 14);
     lv_obj_t *lux_cap = plain_label(lux, "Light", COL_MUTED, &lv_font_montserrat_12);
@@ -813,6 +1109,8 @@ static void show_home(void)
         lv_obj_set_style_text_align(s_eq_state[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_align(s_eq_note[i], LV_TEXT_ALIGN_CENTER, 0);
     }
+    lv_obj_add_flag(s_eq_card[3], LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_eq_card[3], home_led_toggle, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *prog = glass_card(s_body, 368, 168, 424, 88);
     lv_obj_t *prog_cap = plain_label(prog, "Grow Progress", COL_TEXT, &lv_font_montserrat_14);
@@ -882,6 +1180,7 @@ static void show_home(void)
     lv_obj_align(edit_lab, LV_ALIGN_LEFT_MID, 56, 0);
 
     s_home_active = true;
+    start_alert_flash();
     refresh_home();
 }
 
@@ -896,9 +1195,33 @@ static void start_selected(lv_event_t *e)
     }
 }
 
-static void pause_grow(lv_event_t *e) { (void)e; grow_pause(); show_grow(); }
-static void resume_grow(lv_event_t *e) { (void)e; grow_resume(); show_grow(); }
-static void stop_grow(lv_event_t *e) { (void)e; grow_stop(); s_grow_detail = false; s_grow_edit = false; show_home(); }
+static void pause_grow(lv_event_t *e)
+{
+    (void)e;
+    if (s_confirm_overlay) {
+        return;
+    }
+    show_confirm_overlay(CONFIRM_PAUSE, 1, "Confirm Pause",
+                         "Pause the active grow? Chamber outputs will turn off until you resume.");
+}
+static void resume_grow(lv_event_t *e)
+{
+    (void)e;
+    if (s_confirm_overlay) {
+        return;
+    }
+    show_confirm_overlay(CONFIRM_RESUME, 1, "Confirm Resume",
+                         "Resume the paused grow and restore automatic chamber control?");
+}
+static void stop_grow(lv_event_t *e)
+{
+    (void)e;
+    if (s_confirm_overlay) {
+        return;
+    }
+    show_confirm_overlay(CONFIRM_STOP, 1, "Confirm Stop Grow",
+                         "Stop this grow and return the chamber to idle?");
+}
 static void stage_fruit(lv_event_t *e) { (void)e; grow_set_stage(GROW_STAGE_FRUITING); show_grow(); }
 static void harvest(lv_event_t *e) { (void)e; grow_add_harvest(0); show_grow(); }
 static void next_flush(lv_event_t *e) { (void)e; grow_next_flush(); show_grow(); }
@@ -949,6 +1272,7 @@ static lv_obj_t *grow_action_btn(lv_obj_t *parent, int x, int y, int w, int h,
     lv_obj_set_pos(btn, x, y);
     lv_obj_set_size(btn, w, h);
     lv_obj_set_style_bg_color(btn, lv_color_hex(color), 0);
+    keep_button_color(btn);
     lv_obj_set_style_radius(btn, 12, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
@@ -1007,14 +1331,11 @@ static void show_grow_grid(void)
         lv_obj_set_style_radius(tile, 14, 0);
         lv_obj_set_style_shadow_width(tile, 0, 0);
         lv_obj_set_style_pad_all(tile, 8, 0);
+        lv_obj_set_style_clip_corner(tile, true, 0);
         lv_obj_add_event_cb(tile, open_profile, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 
-        lv_obj_t *img = lv_image_create(tile);
-        lv_image_set_src(img, ui_assets_thumb(profile->id));
+        lv_obj_t *img = place_photo(tile, ui_assets_thumb(profile->id), 104, 10);
         lv_obj_align(img, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_set_style_radius(img, 10, 0);
-        lv_obj_set_style_clip_corner(img, true, 0);
-        lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t *name = plain_label(tile, profile->name, COL_TEXT, &lv_font_montserrat_16);
         lv_obj_align(name, LV_ALIGN_BOTTOM_MID, 0, -18);
@@ -1033,11 +1354,11 @@ static void show_grow_grid(void)
     lv_obj_set_style_border_width(add, 1, 0);
     lv_obj_set_style_radius(add, 14, 0);
     lv_obj_set_style_shadow_width(add, 0, 0);
+    lv_obj_set_style_pad_all(add, 8, 0);
+    lv_obj_set_style_clip_corner(add, true, 0);
     lv_obj_add_event_cb(add, create_profile, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *add_img = lv_image_create(add);
-    lv_image_set_src(add_img, ui_assets_thumb("user"));
-    lv_obj_align(add_img, LV_ALIGN_TOP_MID, 0, 8);
-    lv_obj_clear_flag(add_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *add_img = place_photo(add, ui_assets_thumb("user"), 104, 10);
+    lv_obj_align(add_img, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_t *add_name = plain_label(add, "New Profile", COL_TEXT, &lv_font_montserrat_16);
     lv_obj_align(add_name, LV_ALIGN_BOTTOM_MID, 0, -8);
 }
@@ -1052,12 +1373,9 @@ static void show_grow_detail(void)
     }
 
     lv_obj_t *photo_card = glass_card(s_body, 12, 8, 292, 292);
-    lv_obj_set_style_pad_all(photo_card, 8, 0);
-    lv_obj_t *photo = lv_image_create(photo_card);
-    lv_image_set_src(photo, ui_assets_photo(profile->id));
+    lv_obj_set_style_pad_all(photo_card, 12, 0);
+    lv_obj_t *photo = place_photo(photo_card, ui_assets_photo(profile->id), 266, 12);
     lv_obj_center(photo);
-    lv_obj_set_style_radius(photo, 12, 0);
-    lv_obj_set_style_clip_corner(photo, true, 0);
 
     lv_obj_t *info = glass_card(s_body, 316, 8, 472, 292);
     lv_obj_t *accent = lv_obj_create(info);
@@ -1086,7 +1404,9 @@ static void show_grow_detail(void)
     add_profile_row(info, 86, "Fruiting Temp", line);
     snprintf(line, sizeof(line), "%d-%d%% RH", profile->rh_low, profile->rh_high);
     add_profile_row(info, 124, "Humidity", line);
-    snprintf(line, sizeof(line), "%dh ON / %dh OFF", profile->light_hours, 24 - profile->light_hours);
+    char light_start[16];
+    format_local_hm(light_start, sizeof(light_start), profile->light_start_min);
+    snprintf(line, sizeof(line), "%s, %dh", light_start, profile->light_hours);
     add_profile_row(info, 162, "Light", line);
     snprintf(line, sizeof(line), "%d sec every %d min", profile->intake_on_s, profile->intake_every_s / 60);
     add_profile_row(info, 200, "Fresh Air", line);
@@ -1116,6 +1436,7 @@ typedef enum {
     EDIT_RH_LOW,
     EDIT_RH_HIGH,
     EDIT_LIGHT,
+    EDIT_LIGHT_START,
     EDIT_LED,
     EDIT_INTAKE_ON,
     EDIT_INTAKE_EVERY,
@@ -1133,6 +1454,7 @@ static int *edit_field_ptr(edit_field_t field)
     case EDIT_RH_LOW: return &s_edit_profile.rh_low;
     case EDIT_RH_HIGH: return &s_edit_profile.rh_high;
     case EDIT_LIGHT: return &s_edit_profile.light_hours;
+    case EDIT_LIGHT_START: return &s_edit_profile.light_start_min;
     case EDIT_LED: return &s_edit_profile.led_brightness;
     case EDIT_INTAKE_ON: return &s_edit_profile.intake_on_s;
     case EDIT_INTAKE_EVERY: return &s_edit_profile.intake_every_s;
@@ -1142,6 +1464,24 @@ static int *edit_field_ptr(edit_field_t field)
     case EDIT_FRUIT_DAYS: return &s_edit_profile.fruit_days;
     default: return NULL;
     }
+}
+
+static void format_local_hm(char *out, size_t len, int minutes)
+{
+    if (out == NULL || len == 0) {
+        return;
+    }
+    if (minutes < 0 || minutes >= 24 * 60) {
+        minutes = 7 * 60;
+    }
+    int hour = minutes / 60;
+    const int minute = minutes % 60;
+    const char *ampm = hour >= 12 ? "PM" : "AM";
+    int hour12 = hour % 12;
+    if (hour12 == 0) {
+        hour12 = 12;
+    }
+    snprintf(out, len, "%d:%02d %s", hour12, minute, ampm);
 }
 
 static void refresh_edit_value(lv_obj_t *label, edit_field_t field)
@@ -1158,6 +1498,10 @@ static void refresh_edit_value(lv_obj_t *label, edit_field_t field)
         lv_label_set_text_fmt(label, "%d%%", *value);
     } else if (field == EDIT_LIGHT) {
         lv_label_set_text_fmt(label, "%d h", *value);
+    } else if (field == EDIT_LIGHT_START) {
+        char stamp[16];
+        format_local_hm(stamp, sizeof(stamp), *value);
+        lv_label_set_text(label, stamp);
     } else if (field == EDIT_PIN_DAYS || field == EDIT_FRUIT_DAYS) {
         lv_label_set_text_fmt(label, "%d d", *value);
     } else {
@@ -1179,16 +1523,123 @@ static void bump_edit(lv_event_t *e)
         step = 60;
     } else if (field == EDIT_LED) {
         step = 5;
+    } else if (field == EDIT_LIGHT_START) {
+        step = 15;
     }
     *value += delta * step;
+    if (field == EDIT_LIGHT_START) {
+        while (*value < 0) {
+            *value += 24 * 60;
+        }
+        while (*value >= 24 * 60) {
+            *value -= 24 * 60;
+        }
+    }
     lv_obj_t *btn = lv_event_get_target(e);
     lv_obj_t *row = lv_obj_get_parent(btn);
     lv_obj_t *label = lv_obj_get_child(row, 1);
     refresh_edit_value(label, field);
 }
 
+static void restore_keyboard_fit(void)
+{
+    if (s_kb_fit_saved && s_kb_fit) {
+        lv_obj_set_height(s_kb_fit, s_kb_fit_h);
+    }
+    s_kb_fit = NULL;
+    s_kb_fit_saved = false;
+    if (s_kb_moved) {
+        lv_obj_set_y(s_kb_moved, s_kb_moved_y);
+    }
+    s_kb_moved = NULL;
+    if (s_kb_body_padded && s_body) {
+        lv_obj_set_style_pad_bottom(s_body, s_kb_body_pad, 0);
+    }
+    s_kb_body_padded = false;
+}
+
+static lv_obj_t *keyboard_scroll_parent(lv_obj_t *obj)
+{
+    lv_obj_t *found = NULL;
+    obj = obj != NULL ? lv_obj_get_parent(obj) : NULL;
+    while (obj != NULL && obj != s_root) {
+        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE)) {
+            found = obj;
+        }
+        obj = lv_obj_get_parent(obj);
+    }
+    return found != NULL ? found : s_body;
+}
+
+static void fit_field_above_keyboard(lv_obj_t *ta)
+{
+    if (s_kb == NULL || ta == NULL || s_body == NULL) {
+        return;
+    }
+
+    lv_obj_update_layout(s_root);
+    lv_area_t kb_area;
+    lv_obj_get_coords(s_kb, &kb_area);
+    const int32_t limit = kb_area.y1 - 8;
+
+    if (!s_kb_fit_saved && !s_kb_body_padded) {
+        s_kb_body_pad = lv_obj_get_style_pad_bottom(s_body, LV_PART_MAIN);
+        lv_obj_set_style_pad_bottom(s_body, s_kb_body_pad + lv_obj_get_height(s_kb), 0);
+        s_kb_body_padded = true;
+
+        lv_obj_t *scroll = keyboard_scroll_parent(ta);
+        if (scroll != NULL && scroll != s_body) {
+            lv_area_t scroll_area;
+            lv_obj_get_coords(scroll, &scroll_area);
+            if (scroll_area.y2 > limit) {
+                int32_t fitted = limit - scroll_area.y1;
+                if (fitted < 96) {
+                    fitted = 96;
+                }
+                s_kb_fit = scroll;
+                s_kb_fit_h = lv_obj_get_height(scroll);
+                s_kb_fit_saved = true;
+                lv_obj_set_height(scroll, fitted);
+            }
+        } else if (s_body != NULL) {
+            lv_area_t body_area;
+            lv_obj_get_coords(s_body, &body_area);
+            if (body_area.y2 > limit && !lv_obj_has_flag(s_body, LV_OBJ_FLAG_SCROLLABLE)) {
+                lv_obj_t *child = ta;
+                while (child != NULL && lv_obj_get_parent(child) != s_body) {
+                    child = lv_obj_get_parent(child);
+                }
+                lv_area_t ta_area;
+                lv_obj_get_coords(ta, &ta_area);
+                if (child != NULL && ta_area.y2 > limit) {
+                    s_kb_moved = child;
+                    s_kb_moved_y = lv_obj_get_y(child);
+                    lv_obj_set_y(child, s_kb_moved_y - (ta_area.y2 - limit));
+                }
+            }
+        }
+    }
+
+    lv_obj_update_layout(s_root);
+    lv_obj_t *row = lv_obj_get_parent(ta);
+    lv_obj_scroll_to_view_recursive(row != NULL ? row : ta, LV_ANIM_OFF);
+
+    lv_area_t ta_area;
+    lv_obj_get_coords(ta, &ta_area);
+    lv_obj_t *scroll = keyboard_scroll_parent(ta);
+    if (scroll != NULL && ta_area.y2 > limit) {
+        lv_obj_scroll_by(scroll, 0, limit - ta_area.y2, LV_ANIM_OFF);
+        lv_obj_update_layout(s_root);
+        lv_obj_get_coords(ta, &ta_area);
+    }
+    if (scroll != NULL && ta_area.y1 < 8) {
+        lv_obj_scroll_by(scroll, 0, 8 - ta_area.y1, LV_ANIM_OFF);
+    }
+}
+
 static void hide_keyboard(void)
 {
+    restore_keyboard_fit();
     if (s_kb) {
         lv_keyboard_set_textarea(s_kb, NULL);
         lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
@@ -1209,11 +1660,15 @@ static void show_keyboard_for(lv_obj_t *ta)
     if (s_kb == NULL || ta == NULL) {
         return;
     }
-    s_nav_before_kb = s_nav != NULL && !lv_obj_has_flag(s_nav, LV_OBJ_FLAG_HIDDEN);
+    const bool keyboard_was_hidden = lv_obj_has_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    if (keyboard_was_hidden) {
+        s_nav_before_kb = s_nav != NULL && !lv_obj_has_flag(s_nav, LV_OBJ_FLAG_HIDDEN);
+    }
     set_nav_visible(false);
     lv_keyboard_set_textarea(s_kb, ta);
     lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_kb);
+    fit_field_above_keyboard(ta);
 }
 
 static void edit_text_focused(lv_event_t *e)
@@ -1265,7 +1720,7 @@ static void add_edit_stepper(lv_obj_t *parent, const char *label, edit_field_t f
     lv_obj_t *cap = plain_label(row, label, COL_TEXT, &lv_font_montserrat_14);
     lv_obj_set_width(cap, 220);
     lv_obj_t *val = plain_label(row, "", COL_ON, &lv_font_montserrat_16);
-    lv_obj_set_width(val, 90);
+    lv_obj_set_width(val, field == EDIT_LIGHT_START ? 110 : 90);
     lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_CENTER, 0);
     refresh_edit_value(val, field);
 
@@ -1346,6 +1801,7 @@ static void show_grow_edit(void)
     add_edit_stepper(form, "Humidity low", EDIT_RH_LOW);
     add_edit_stepper(form, "Humidity high", EDIT_RH_HIGH);
     add_edit_stepper(form, "Light hours", EDIT_LIGHT);
+    add_edit_stepper(form, "Light starts", EDIT_LIGHT_START);
     add_edit_stepper(form, "Light target", EDIT_LED);
     add_edit_stepper(form, "Fresh air on", EDIT_INTAKE_ON);
     add_edit_stepper(form, "Fresh air every", EDIT_INTAKE_EVERY);
@@ -1359,25 +1815,22 @@ static void show_grow_edit(void)
 static void show_grow_active(const grow_session_t *grow)
 {
     lv_obj_t *card = glass_card(s_body, 12, 12, 776, 168);
-    lv_obj_t *photo = lv_image_create(card);
-    lv_image_set_src(photo, ui_assets_photo(grow->profile.id));
-    lv_image_set_scale(photo, (256 * 140) / 200);
-    lv_obj_set_pos(photo, 4, 4);
-    lv_obj_set_style_radius(photo, 10, 0);
-    lv_obj_set_style_clip_corner(photo, true, 0);
+    lv_obj_set_style_pad_all(card, 12, 0);
+    lv_obj_t *photo = place_photo(card, ui_assets_photo(grow->profile.id), 142, 10);
+    lv_obj_align(photo, LV_ALIGN_LEFT_MID, 0, 0);
 
     lv_obj_t *name = plain_label(card, grow->profile.name, COL_TEXT, &lv_font_montserrat_28);
-    lv_obj_set_pos(name, 168, 8);
+    lv_obj_set_pos(name, 158, 8);
     lv_obj_t *sci = plain_label(card, grow->profile.scientific, COL_MUTED, &lv_font_montserrat_14);
-    lv_obj_set_pos(sci, 168, 44);
+    lv_obj_set_pos(sci, 158, 44);
     char meta[80];
     snprintf(meta, sizeof(meta), "%s   Flush %d   Harvests %d",
              grow_stage_name(grow->stage), grow->flush, grow->harvests);
     lv_obj_t *stage = plain_label(card, meta, COL_ON, &lv_font_montserrat_16);
-    lv_obj_set_pos(stage, 168, 72);
+    lv_obj_set_pos(stage, 158, 72);
     lv_obj_t *state = plain_label(card, grow->run == GROW_PAUSED ? "Paused" : "Grow Active",
                                   grow->run == GROW_PAUSED ? COL_GOLD : COL_ON, &lv_font_montserrat_16);
-    lv_obj_set_pos(state, 168, 100);
+    lv_obj_set_pos(state, 158, 100);
 
     grow_action_btn(s_body, 12, 196, 248, 64,
                     grow->run == GROW_PAUSED ? "Resume" : "Pause", 0x1F6B32,
@@ -1454,6 +1907,7 @@ static void show_grow_backup(void)
 
 static void show_grow(void)
 {
+    leave_settings_views();
     use_forest_screen(PAGE_GROW);
     const grow_session_t grow = grow_get();
     if (grow.run != GROW_IDLE) {
@@ -1533,6 +1987,7 @@ static lv_obj_t *hist_card(lv_obj_t *parent, int h)
     lv_obj_set_style_radius(card, 12, 0);
     lv_obj_set_style_pad_all(card, 10, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_clip_corner(card, true, 0);
     return card;
 }
 
@@ -1546,16 +2001,15 @@ static void show_history_detail(void)
     }
 
     lv_obj_t *head = hist_card(s_body, 86);
-    lv_obj_t *thumb = lv_image_create(head);
-    lv_image_set_src(thumb, ui_assets_thumb(info.species));
+    lv_obj_t *thumb = place_photo(head, ui_assets_thumb(info.species), 64, 8);
     lv_obj_align(thumb, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_t *name = plain_label(head, info.name[0] ? info.name : info.species, COL_TEXT, &lv_font_montserrat_20);
-    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 88, 4);
+    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 76, 4);
     char meta[80];
-    snprintf(meta, sizeof(meta), "%s  ·  %s", info.active ? "ACTIVE" : "COMPLETE",
+    snprintf(meta, sizeof(meta), "%s   %s", info.active ? "ACTIVE" : "COMPLETE",
              info.stage[0] ? info.stage : "SESSION");
     lv_obj_t *stage = plain_label(head, meta, COL_ON, &lv_font_montserrat_14);
-    lv_obj_align(stage, LV_ALIGN_TOP_LEFT, 88, 34);
+    lv_obj_align(stage, LV_ALIGN_TOP_LEFT, 76, 34);
 
     lv_obj_t *dates = hist_card(s_body, 148);
     char line[220];
@@ -1579,6 +2033,7 @@ static void show_history_detail(void)
 
 static void show_history(void)
 {
+    leave_settings_views();
     use_forest_screen(PAGE_HIST);
     lv_obj_set_layout(s_body, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
@@ -1636,22 +2091,20 @@ static void show_history(void)
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
         strncpy(s_hist_ids[i], sessions[i].id, sizeof(s_hist_ids[i]) - 1);
         lv_obj_add_event_cb(card, open_session, LV_EVENT_CLICKED, s_hist_ids[i]);
-        lv_obj_t *thumb = lv_image_create(card);
-        lv_image_set_src(thumb, ui_assets_thumb(sessions[i].species));
+        lv_obj_t *thumb = place_photo(card, ui_assets_thumb(sessions[i].species), 70, 8);
         lv_obj_align(thumb, LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_t *name = plain_label(card, sessions[i].name[0] ? sessions[i].name : sessions[i].species,
                                      COL_TEXT, &lv_font_montserrat_16);
-        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 84, 2);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 82, 2);
         char meta[96];
         snprintf(meta, sizeof(meta), "%s   %s",
                  sessions[i].start[0] ? sessions[i].start : "start unknown",
                  sessions[i].active ? "Active" : (sessions[i].end[0] ? sessions[i].end : "Ended"));
         lv_obj_t *meta_lab = plain_label(card, meta, COL_MUTED, &lv_font_montserrat_12);
-        lv_obj_align(meta_lab, LV_ALIGN_TOP_LEFT, 84, 28);
+        lv_obj_align(meta_lab, LV_ALIGN_TOP_LEFT, 82, 28);
         lv_obj_t *stage = plain_label(card, sessions[i].stage[0] ? sessions[i].stage : "SESSION",
                                       COL_ON, &lv_font_montserrat_12);
-        lv_obj_align(stage, LV_ALIGN_BOTTOM_LEFT, 84, 0);
+        lv_obj_align(stage, LV_ALIGN_BOTTOM_LEFT, 82, 0);
 
         lv_obj_t *dump = lv_button_create(card);
         lv_obj_set_size(dump, 92, 36);
@@ -1694,6 +2147,8 @@ static void refresh_manual(void)
     output_status_t outputs;
     outputs_get_status(&outputs);
     const settings_t settings = settings_get();
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
     for (int i = 0; i < OUTPUT_COUNT; i++) {
         if (s_ctrl_tile[i] == NULL || s_ctrl_state[i] == NULL) {
             continue;
@@ -1708,6 +2163,12 @@ static void refresh_manual(void)
         }
         if (i == OUTPUT_MISTER && !outputs.mister_allowed) {
             lv_label_set_text(s_ctrl_note[i], "Blocked: no INA219");
+        } else if (i == OUTPUT_MISTER && on) {
+            if (sensors.ina_valid) {
+                lv_label_set_text_fmt(s_ctrl_note[i], "%.0f mA", sensors.current_ma);
+            } else {
+                lv_label_set_text(s_ctrl_note[i], "No current reading");
+            }
         } else if (i == OUTPUT_CIRCULATION2 && !settings.circ2_installed) {
             lv_label_set_text(s_ctrl_note[i], "Not marked installed");
         } else if (i == OUTPUT_LED) {
@@ -1740,6 +2201,7 @@ static void manual_all_off(lv_event_t *e)
 
 static void show_manual(void)
 {
+    leave_settings_views();
     use_forest_screen(PAGE_CTRL);
     control_set_manual(true);
     s_ctrl_active = true;
@@ -1792,23 +2254,6 @@ static void show_manual(void)
 
     refresh_manual();
 }
-
-enum {
-    CONFIRM_NONE = 0,
-    CONFIRM_FACTORY,
-    CONFIRM_BACKUP,
-    CONFIRM_CIRC2,
-    CONFIRM_RESTORE,
-    CONFIRM_SKIP,
-    CONFIRM_AUTOCHECK,
-    CONFIRM_REMIND,
-    CONFIRM_INSTALL,
-    CONFIRM_INSTALL_SD,
-    CONFIRM_DELETE_PROFILE,
-    CONFIRM_RESTORE_BACKUP,
-    CONFIRM_LIGHT_CAL,
-    CONFIRM_LIGHT_RESET,
-};
 
 static void hide_confirm_overlay(void)
 {
@@ -1902,6 +2347,80 @@ static void confirm_accept(lv_event_t *e)
         s_settings_light_cal = true;
         show_settings();
         break;
+    case CONFIRM_TS_SAVE:
+        thingspeak_save(s_ts_enable_after_save, s_ts_channel_edit, s_ts_key_edit);
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_ENABLE:
+        thingspeak_set_enabled(true);
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_DISABLE:
+        thingspeak_set_enabled(false);
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_CLEAR:
+        thingspeak_clear();
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_TS_SEND:
+        thingspeak_request_now();
+        s_settings_thingspeak = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_SAVE:
+        ntfy_save(s_ntfy_enable_after_save, s_ntfy_topic_edit, s_ntfy_token_edit);
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_ENABLE:
+        ntfy_set_enabled(true);
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_DISABLE:
+        ntfy_set_enabled(false);
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_CLEAR:
+        ntfy_clear();
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_TEST:
+        ntfy_request_test();
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_ALL_ON:
+        ntfy_set_all_alerts(true);
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_ALL_OFF:
+        ntfy_set_all_alerts(false);
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    case CONFIRM_NTFY_ALERT: {
+        const ntfy_config_t cfg = ntfy_get();
+        if (index >= 0 && index < NTFY_ALERT_COUNT) {
+            ntfy_set_alert((ntfy_alert_t)index, !cfg.alert_on[index]);
+        }
+        s_settings_ntfy = true;
+        show_settings();
+        break;
+    }
+    case CONFIRM_NTFY_REPEAT:
+        ntfy_set_repeat_min(s_ntfy_repeat_edit);
+        s_settings_ntfy = true;
+        show_settings();
+        break;
     case CONFIRM_SKIP:
         ota_mgr_skip_version();
         hide_ota_overlay();
@@ -1940,9 +2459,249 @@ static void confirm_accept(lv_event_t *e)
             show_grow();
         }
         break;
+    case CONFIRM_PAUSE:
+        grow_pause();
+        if (index == 0) {
+            refresh_home();
+        } else {
+            show_grow();
+        }
+        break;
+    case CONFIRM_RESUME:
+        grow_resume();
+        if (index == 0) {
+            refresh_home();
+        } else {
+            show_grow();
+        }
+        break;
+    case CONFIRM_STOP:
+        grow_stop();
+        s_grow_detail = false;
+        s_grow_edit = false;
+        show_home();
+        break;
     default:
         break;
     }
+}
+
+static float dew_point_c(float temp_c, float rh)
+{
+    if (rh < 1.0f) {
+        rh = 1.0f;
+    }
+    if (rh > 100.0f) {
+        rh = 100.0f;
+    }
+    const float gamma = logf(rh / 100.0f) + (17.62f * temp_c) / (243.12f + temp_c);
+    return (243.12f * gamma) / (17.62f - gamma);
+}
+
+static float dew_point_f(float temp_c, float rh)
+{
+    return sensors_c_to_f(dew_point_c(temp_c, rh));
+}
+
+static float humidity_from_dew_point(float temp_c, float dew_c)
+{
+    const float gamma_d = (17.62f * dew_c) / (243.12f + dew_c);
+    const float gamma_t = (17.62f * temp_c) / (243.12f + temp_c);
+    float rh = 100.0f * expf(gamma_d - gamma_t);
+    if (rh < 0.0f) {
+        rh = 0.0f;
+    }
+    if (rh > 100.0f) {
+        rh = 100.0f;
+    }
+    return rh;
+}
+
+static void hide_dew_overlay(void)
+{
+    if (s_dew_overlay) {
+        lv_obj_delete(s_dew_overlay);
+        s_dew_overlay = NULL;
+    }
+    s_dew_msg = NULL;
+}
+
+static void set_dew_warning_text(float max_rh, float dew_f)
+{
+    if (s_dew_msg == NULL) {
+        return;
+    }
+    char message[280];
+    snprintf(message, sizeof(message),
+             "Temperature too low to reach humidity setpoint. Either increase the chamber temperature or decrease the humidity setpoint. At this temperature the highest humidity achievable is %.1f%% (dew point %.1f F).",
+             max_rh, dew_f);
+    lv_label_set_text(s_dew_msg, message);
+}
+
+static void dew_warning_dismiss(lv_event_t *e)
+{
+    (void)e;
+    hide_dew_overlay();
+    s_dew_dismissed_us = esp_timer_get_time();
+}
+
+static void show_dew_warning(float max_rh, float dew_f)
+{
+    if (s_dew_overlay || s_root == NULL) {
+        return;
+    }
+    s_dew_overlay = lv_obj_create(s_root);
+    lv_obj_set_size(s_dew_overlay, 560, 320);
+    lv_obj_center(s_dew_overlay);
+    lv_obj_set_style_bg_color(s_dew_overlay, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(s_dew_overlay, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(s_dew_overlay, lv_color_hex(COL_GOLD), 0);
+    lv_obj_set_style_border_width(s_dew_overlay, 2, 0);
+    lv_obj_set_style_radius(s_dew_overlay, 16, 0);
+    lv_obj_set_style_pad_all(s_dew_overlay, 16, 0);
+    lv_obj_set_flex_flow(s_dew_overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_dew_overlay, 10, 0);
+    lv_obj_add_flag(s_dew_overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(s_dew_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    plain_label(s_dew_overlay, "Dew Point Warning", COL_GOLD, &lv_font_montserrat_20);
+    s_dew_msg = plain_label(s_dew_overlay, "", COL_TEXT, &lv_font_montserrat_14);
+    lv_obj_set_width(s_dew_msg, lv_pct(100));
+    lv_label_set_long_mode(s_dew_msg, LV_LABEL_LONG_WRAP);
+    set_dew_warning_text(max_rh, dew_f);
+    settings_btn(s_dew_overlay, "DISMISS", dew_warning_dismiss, NULL, 0x1A3320);
+    s_dew_refresh_us = esp_timer_get_time();
+}
+
+static void check_dew_point_warning(void)
+{
+    const grow_session_t grow = grow_get();
+    sensor_reading_t sensors;
+    sensors_get(&sensors);
+    const settings_t settings = settings_get();
+    const int64_t now = esp_timer_get_time();
+
+    if (grow.run != GROW_ACTIVE || !sensors.sht_valid) {
+        s_dew_low_since_us = 0;
+        hide_dew_overlay();
+        return;
+    }
+
+    const float temp_f = sensors_c_to_f(sensors.temperature_c);
+    const float dew_c = dew_point_c(sensors.temperature_c, sensors.humidity_rh);
+    const float dew_f = sensors_c_to_f(dew_c);
+    const float need_dew_f = dew_point_f(sensors.temperature_c, (float)settings.rh_high);
+    const float max_rh = humidity_from_dew_point(sensors.temperature_c, dew_c);
+    const bool temp_too_low = temp_f < (float)grow.profile.temp_low_f;
+    const bool humidity_short = sensors.humidity_rh < (float)settings.rh_low;
+    const bool dew_too_low = dew_f + 0.5f < need_dew_f;
+    const bool limited = temp_too_low && humidity_short && dew_too_low;
+
+    if (s_dew_overlay) {
+        if ((now - s_dew_refresh_us) < 60000000) {
+            return;
+        }
+        s_dew_refresh_us = now;
+        if (!limited) {
+            hide_dew_overlay();
+            s_dew_low_since_us = 0;
+            return;
+        }
+        set_dew_warning_text(max_rh, dew_f);
+        return;
+    }
+
+    if (!limited) {
+        s_dew_low_since_us = 0;
+        return;
+    }
+    if (s_dew_low_since_us == 0) {
+        s_dew_low_since_us = now;
+        return;
+    }
+    if ((now - s_dew_low_since_us) < 180000000) {
+        return;
+    }
+    if (s_dew_overlay || s_confirm_overlay || s_ota_prompt || s_ota_progress || s_splash_active) {
+        return;
+    }
+    if (s_dew_dismissed_us > 0 && (now - s_dew_dismissed_us) < 900000000) {
+        return;
+    }
+    show_dew_warning(max_rh, dew_f);
+}
+
+static void hide_mister_overlay(void)
+{
+    if (s_mister_overlay) {
+        lv_obj_delete(s_mister_overlay);
+        s_mister_overlay = NULL;
+    }
+}
+
+static void mister_warning_dismiss(lv_event_t *e)
+{
+    (void)e;
+    hide_mister_overlay();
+    s_mister_warning_dismissed = true;
+}
+
+static void show_mister_warning(void)
+{
+    if (s_mister_overlay || s_root == NULL) {
+        return;
+    }
+    s_mister_overlay = lv_obj_create(s_root);
+    lv_obj_set_size(s_mister_overlay, 560, 240);
+    lv_obj_center(s_mister_overlay);
+    lv_obj_set_style_bg_color(s_mister_overlay, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(s_mister_overlay, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(s_mister_overlay, lv_color_hex(COL_GOLD), 0);
+    lv_obj_set_style_border_width(s_mister_overlay, 2, 0);
+    lv_obj_set_style_radius(s_mister_overlay, 16, 0);
+    lv_obj_set_style_pad_all(s_mister_overlay, 16, 0);
+    lv_obj_set_flex_flow(s_mister_overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_mister_overlay, 10, 0);
+    lv_obj_add_flag(s_mister_overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(s_mister_overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    plain_label(s_mister_overlay, "Mister Warning", COL_GOLD, &lv_font_montserrat_20);
+    lv_obj_t *msg = plain_label(s_mister_overlay, "Mister malfunction, check water level",
+                                COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_set_width(msg, lv_pct(100));
+    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
+    settings_btn(s_mister_overlay, "DISMISS", mister_warning_dismiss, NULL, 0x1A3320);
+}
+
+static void check_mister_current_warning(void)
+{
+    output_status_t outputs;
+    sensor_reading_t sensors;
+    outputs_get_status(&outputs);
+    sensors_get(&sensors);
+    const int64_t now = esp_timer_get_time();
+
+    if (!outputs.on[OUTPUT_MISTER]) {
+        s_mister_on_since_us = 0;
+        s_mister_warning_dismissed = false;
+        hide_mister_overlay();
+        return;
+    }
+    if (s_mister_on_since_us == 0) {
+        s_mister_on_since_us = now;
+    }
+    if (!sensors.ina_valid || sensors.current_ma >= (float)BOARD_MISTER_LOW_CURRENT_MA) {
+        hide_mister_overlay();
+        return;
+    }
+    if ((now - s_mister_on_since_us) < 3000000) {
+        return;
+    }
+    if (s_mister_warning_dismissed || s_mister_overlay || s_confirm_overlay ||
+        s_dew_overlay || s_ota_prompt || s_ota_progress || s_splash_active) {
+        return;
+    }
+    show_mister_warning();
 }
 
 static void show_confirm_overlay(int action, int index, const char *title, const char *message)
@@ -1972,6 +2731,9 @@ static void show_confirm_overlay(int action, int index, const char *title, const
     s_confirm_btn = settings_btn(s_confirm_overlay, "CONFIRM", confirm_accept, NULL, 0x1F7A34);
     lv_obj_add_state(s_confirm_btn, LV_STATE_DISABLED);
     lv_obj_clear_flag(s_confirm_btn, LV_OBJ_FLAG_CLICKABLE);
+    keep_button_color(s_confirm_btn);
+    lv_obj_set_style_bg_color(s_confirm_btn, lv_color_hex(0x1F7A34), LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(s_confirm_btn, LV_OPA_80, LV_STATE_DISABLED);
     settings_btn(s_confirm_overlay, "CANCEL", confirm_cancel, NULL, 0x1A3320);
     s_confirm_arm_timer = lv_timer_create(arm_confirm_button, 900, NULL);
     lv_timer_set_repeat_count(s_confirm_arm_timer, 1);
@@ -2097,6 +2859,9 @@ static lv_obj_t *settings_btn(lv_obj_t *parent, const char *text, lv_event_cb_t 
     lv_obj_set_height(btn, 44);
     lv_obj_set_style_bg_color(btn, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_80, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(bg), LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_80, LV_STATE_DISABLED);
+    keep_button_color(btn);
     lv_obj_set_style_border_color(btn, lv_color_hex(COL_LINE), 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_radius(btn, 12, 0);
@@ -2116,6 +2881,7 @@ static lv_obj_t *settings_tile(lv_obj_t *parent, const char *icon, const char *t
     lv_obj_set_size(tile, 378, 72);
     lv_obj_set_style_bg_color(tile, lv_color_hex(COL_GLASS), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_80, 0);
+    keep_button_color(tile);
     lv_obj_set_style_border_color(tile, lv_color_hex(COL_LINE), 0);
     lv_obj_set_style_border_width(tile, 1, 0);
     lv_obj_set_style_radius(tile, 14, 0);
@@ -2370,7 +3136,7 @@ static void begin_approved_install(void)
 
     lv_obj_t *card = glass_card(s_body, 80, 100, 640, 250);
     char versions[80];
-    snprintf(versions, sizeof(versions), "v%s   →   v%s",
+    snprintf(versions, sizeof(versions), "v%s   to   v%s",
              ota.installed_version[0] ? ota.installed_version : FW_VERSION,
              ota.available_version[0] ? ota.available_version : "update");
     lv_obj_t *ver = plain_label(card, versions, COL_ON, &lv_font_montserrat_18);
@@ -2516,6 +3282,53 @@ static void back_from_firmware(lv_event_t *e)
     show_settings();
 }
 
+static void back_from_crash_logs(lv_event_t *e)
+{
+    (void)e;
+    s_settings_crash = false;
+    show_settings();
+}
+
+static void open_crash_logs(lv_event_t *e)
+{
+    (void)e;
+    s_settings_crash = true;
+    show_settings();
+}
+
+static void show_crash_logs(void)
+{
+    use_settings_screen();
+    plain_label(s_body, "Crash Logs", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *hint = plain_label(s_body,
+                                 storage_sd_mounted()
+                                     ? "Unexpected restarts saved to the microSD card."
+                                     : "microSD is missing. Crash logs are kept on the controller until the card returns.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+
+    const int count = crash_log_count();
+    if (count == 0) {
+        lv_obj_t *card = settings_card(s_body, 72);
+        plain_label(card, "No crash logs recorded.", COL_ON, &lv_font_montserrat_16);
+    } else {
+        for (int i = 0; i < count; i++) {
+            crash_log_item_t item;
+            if (!crash_log_get(i, &item)) {
+                continue;
+            }
+            lv_obj_t *card = settings_card(s_body, 56);
+            char title[32];
+            snprintf(title, sizeof(title), "Crash %d", item.number);
+            lv_obj_t *name = plain_label(card, title, COL_TEXT, &lv_font_montserrat_16);
+            lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, 0);
+            lv_obj_t *when = plain_label(card, item.time, COL_GOLD, &lv_font_montserrat_14);
+            lv_obj_align(when, LV_ALIGN_RIGHT_MID, 0, 0);
+        }
+    }
+    settings_btn(s_body, "BACK", back_from_crash_logs, NULL, 0x1A3320);
+}
+
 static void fw_check_now(lv_event_t *e)
 {
     (void)e;
@@ -2611,6 +3424,610 @@ static void show_firmware_settings(void)
     settings_btn(s_body, "BACK", back_from_firmware, NULL, 0x1A3320);
 }
 
+static void refresh_thingspeak_status(void)
+{
+    if (!s_settings_thingspeak || s_ts_status == NULL) {
+        return;
+    }
+    const thingspeak_config_t ts = thingspeak_get();
+    char wifi[64];
+    wifi_mgr_status(wifi, sizeof(wifi));
+    char stamp[256];
+    snprintf(stamp, sizeof(stamp), "%s|%s|%d|%s",
+             ts.last_status, ts.last_time, ts.enabled ? 1 : 0, wifi);
+    if (strcmp(s_ts_seen, stamp) == 0) {
+        return;
+    }
+    strncpy(s_ts_seen, stamp, sizeof(s_ts_seen) - 1);
+    s_ts_seen[sizeof(s_ts_seen) - 1] = '\0';
+
+    char line[360];
+    snprintf(line, sizeof(line),
+             "Reporting  %s\nChannel  %s\nWrite key  %s\nWi-Fi  %s\n"
+             "Last report  %s\nStatus  %s\n"
+             "Field 1  Humidity %%RH\nField 2  Temperature F\nField 3  Light %%",
+             ts.enabled ? "ON, every 30 min" : "OFF",
+             ts.channel_id[0] ? ts.channel_id : "not set",
+             ts.key_saved ? "saved" : "not set",
+             wifi,
+             ts.last_time[0] ? ts.last_time : "never",
+             ts.last_status[0] ? ts.last_status : "idle");
+    lv_label_set_text(s_ts_status, line);
+}
+
+static void snapshot_thingspeak_fields(void)
+{
+    s_ts_channel_edit[0] = '\0';
+    s_ts_key_edit[0] = '\0';
+    if (s_ts_channel) {
+        strncpy(s_ts_channel_edit, lv_textarea_get_text(s_ts_channel), sizeof(s_ts_channel_edit) - 1);
+        s_ts_channel_edit[sizeof(s_ts_channel_edit) - 1] = '\0';
+    }
+    if (s_ts_key) {
+        strncpy(s_ts_key_edit, lv_textarea_get_text(s_ts_key), sizeof(s_ts_key_edit) - 1);
+        s_ts_key_edit[sizeof(s_ts_key_edit) - 1] = '\0';
+    }
+}
+
+static void back_from_thingspeak(lv_event_t *e)
+{
+    (void)e;
+    s_settings_thingspeak = false;
+    s_ts_status = NULL;
+    s_ts_channel = NULL;
+    s_ts_key = NULL;
+    show_settings();
+}
+
+static void open_thingspeak(lv_event_t *e)
+{
+    (void)e;
+    s_settings_thingspeak = true;
+    show_settings();
+}
+
+static void ts_toggle_key(lv_event_t *e)
+{
+    if (s_ts_key == NULL) {
+        return;
+    }
+    lv_obj_t *btn = lv_event_get_target(e);
+    const bool hidden = lv_textarea_get_password_mode(s_ts_key);
+    lv_textarea_set_password_mode(s_ts_key, !hidden);
+    lv_obj_t *label = lv_obj_get_child(btn, 0);
+    if (label) {
+        lv_label_set_text(label, hidden ? "Hide" : "Show");
+    }
+}
+
+static void ts_save(lv_event_t *e)
+{
+    (void)e;
+    snapshot_thingspeak_fields();
+    hide_keyboard();
+    const thingspeak_config_t ts = thingspeak_get();
+    if (!thingspeak_valid_channel(s_ts_channel_edit)) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Channel ID must be numbers only.");
+        }
+        return;
+    }
+    if (s_ts_key_edit[0] && !thingspeak_valid_key(s_ts_key_edit)) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Write API key must be 8-32 letters or numbers.");
+        }
+        return;
+    }
+    if (!s_ts_key_edit[0] && !ts.key_saved) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Enter the ThingSpeak write API key.");
+        }
+        return;
+    }
+    s_ts_enable_after_save = ts.enabled;
+    show_confirm_overlay(CONFIRM_TS_SAVE, 0, "Confirm ThingSpeak Setup",
+                         "Save this ThingSpeak channel and write API key?");
+}
+
+static void ts_toggle_reporting(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    const thingspeak_config_t ts = thingspeak_get();
+    if (ts.enabled) {
+        show_confirm_overlay(CONFIRM_TS_DISABLE, 0, "Confirm ThingSpeak Reporting",
+                             "Stop sending humidity, temperature, and light to ThingSpeak?");
+        return;
+    }
+    if (!ts.key_saved) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Save a write API key before turning reporting on.");
+        }
+        return;
+    }
+    show_confirm_overlay(CONFIRM_TS_ENABLE, 0, "Confirm ThingSpeak Reporting",
+                         "Send humidity, temperature, and light to ThingSpeak every 30 minutes?");
+}
+
+static void ts_send_now(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    const thingspeak_config_t ts = thingspeak_get();
+    if (!ts.key_saved) {
+        if (s_ts_status) {
+            lv_label_set_text(s_ts_status, "Save a write API key before sending a reading.");
+        }
+        return;
+    }
+    show_confirm_overlay(CONFIRM_TS_SEND, 0, "Confirm ThingSpeak Report",
+                         "Send the current humidity, temperature, and light readings now?");
+}
+
+static void ts_clear(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    show_confirm_overlay(CONFIRM_TS_CLEAR, 0, "Confirm Clear ThingSpeak",
+                         "Remove the saved ThingSpeak channel and write API key?");
+}
+
+static lv_obj_t *add_thingspeak_field(lv_obj_t *parent, const char *label, const char *value,
+                                      const char *placeholder, int max_len, bool password)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, 78);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_radius(row, 12, 0);
+    lv_obj_set_style_pad_all(row, 8, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *cap = plain_label(row, label, COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_pos(cap, 0, 0);
+
+    lv_obj_t *ta = lv_textarea_create(row);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_max_length(ta, max_len);
+    lv_textarea_set_placeholder_text(ta, placeholder);
+    lv_textarea_set_text(ta, value ? value : "");
+    lv_textarea_set_password_mode(ta, password);
+    lv_obj_set_height(ta, 44);
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(ta, 8, 0);
+    lv_obj_set_style_pad_hor(ta, 10, 0);
+    lv_obj_add_event_cb(ta, edit_text_focused, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(ta, keyboard_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(ta, keyboard_done, LV_EVENT_CANCEL, NULL);
+
+    if (password) {
+        lv_obj_set_width(ta, lv_pct(78));
+        lv_obj_align(ta, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_obj_t *show = lv_button_create(row);
+        lv_obj_set_size(show, 72, 36);
+        lv_obj_align(show, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
+        lv_obj_set_style_bg_color(show, lv_color_hex(0x1A3320), 0);
+        lv_obj_set_style_radius(show, 10, 0);
+        lv_obj_set_style_shadow_width(show, 0, 0);
+        lv_obj_add_event_cb(show, ts_toggle_key, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *show_lab = lv_label_create(show);
+        lv_label_set_text(show_lab, "Show");
+        lv_obj_set_style_text_color(show_lab, lv_color_hex(COL_TEXT), 0);
+        lv_obj_center(show_lab);
+    } else {
+        lv_obj_set_width(ta, lv_pct(100));
+        lv_obj_align(ta, LV_ALIGN_BOTTOM_MID, 0, 0);
+    }
+    return ta;
+}
+
+static void show_thingspeak(void)
+{
+    const thingspeak_config_t ts = thingspeak_get();
+    plain_label(s_body, "ThingSpeak Reporting", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *hint = plain_label(s_body,
+                                 "Enter the channel ID and write API key from thingspeak.com. "
+                                 "The chamber posts humidity, temperature, and light every 30 minutes.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+
+    lv_obj_t *card = settings_card(s_body, 188);
+    s_ts_status = plain_label(card, "", COL_TEXT, &lv_font_montserrat_12);
+    lv_obj_set_width(s_ts_status, lv_pct(100));
+    lv_label_set_long_mode(s_ts_status, LV_LABEL_LONG_WRAP);
+    s_ts_seen[0] = '\0';
+    refresh_thingspeak_status();
+
+    s_ts_channel = add_thingspeak_field(s_body, "Channel ID", ts.channel_id, "Optional channel number",
+                                        THINGSPEAK_CHANNEL_MAX - 1, false);
+    s_ts_key = add_thingspeak_field(s_body, "Write API Key", "",
+                                    ts.key_saved ? "Saved - leave blank to keep" : "Write API key",
+                                    THINGSPEAK_KEY_MAX - 1, true);
+
+    settings_btn(s_body, "SAVE API INFO", ts_save, NULL, 0x1F7A34);
+    settings_btn(s_body, ts.enabled ? "TURN REPORTING OFF" : "TURN REPORTING ON",
+                 ts_toggle_reporting, NULL, 0x1A3320);
+    settings_btn(s_body, "SEND A READING NOW", ts_send_now, NULL, 0x1A3320);
+    settings_btn(s_body, "CLEAR API INFO", ts_clear, NULL, 0x1A3320);
+    settings_btn(s_body, "BACK", back_from_thingspeak, NULL, 0x1A3320);
+}
+
+static void refresh_ntfy_status(void)
+{
+    if (!s_settings_ntfy || s_ntfy_status == NULL) {
+        return;
+    }
+    const ntfy_config_t cfg = ntfy_get();
+    char wifi[64];
+    wifi_mgr_status(wifi, sizeof(wifi));
+    char stamp[256];
+    snprintf(stamp, sizeof(stamp), "%s|%s|%d|%d|%d|%s",
+             cfg.last_status, cfg.last_time, cfg.enabled ? 1 : 0,
+             ntfy_alerts_enabled_count(&cfg), cfg.repeat_min, wifi);
+    if (strcmp(s_ntfy_seen, stamp) == 0) {
+        return;
+    }
+    strncpy(s_ntfy_seen, stamp, sizeof(s_ntfy_seen) - 1);
+    s_ntfy_seen[sizeof(s_ntfy_seen) - 1] = '\0';
+
+    char line[360];
+    snprintf(line, sizeof(line),
+             "Alerts  %s\nTopic  %s\nAccess token  %s\nWi-Fi  %s\n"
+             "Alert types  %d of %d on\nSame alert wait  %d min\n"
+             "Last alert  %s\nStatus  %s",
+             cfg.enabled ? "ON" : "OFF",
+             cfg.topic[0] ? cfg.topic : "not set",
+             cfg.token_saved ? "saved" : "not set",
+             wifi,
+             ntfy_alerts_enabled_count(&cfg), NTFY_ALERT_COUNT, cfg.repeat_min,
+             cfg.last_time[0] ? cfg.last_time : "never",
+             cfg.last_status[0] ? cfg.last_status : "idle");
+    lv_label_set_text(s_ntfy_status, line);
+}
+
+static void snapshot_ntfy_fields(void)
+{
+    s_ntfy_topic_edit[0] = '\0';
+    s_ntfy_token_edit[0] = '\0';
+    if (s_ntfy_topic) {
+        strncpy(s_ntfy_topic_edit, lv_textarea_get_text(s_ntfy_topic), sizeof(s_ntfy_topic_edit) - 1);
+        s_ntfy_topic_edit[sizeof(s_ntfy_topic_edit) - 1] = '\0';
+    }
+    if (s_ntfy_token) {
+        strncpy(s_ntfy_token_edit, lv_textarea_get_text(s_ntfy_token), sizeof(s_ntfy_token_edit) - 1);
+        s_ntfy_token_edit[sizeof(s_ntfy_token_edit) - 1] = '\0';
+    }
+}
+
+static void back_from_ntfy(lv_event_t *e)
+{
+    (void)e;
+    s_settings_ntfy = false;
+    s_ntfy_status = NULL;
+    s_ntfy_topic = NULL;
+    s_ntfy_token = NULL;
+    show_settings();
+}
+
+static void open_ntfy(lv_event_t *e)
+{
+    (void)e;
+    s_settings_ntfy = true;
+    s_ntfy_repeat_edit = ntfy_get().repeat_min;
+    show_settings();
+}
+
+static void ntfy_toggle_token(lv_event_t *e)
+{
+    if (s_ntfy_token == NULL) {
+        return;
+    }
+    lv_obj_t *btn = lv_event_get_target(e);
+    const bool hidden = lv_textarea_get_password_mode(s_ntfy_token);
+    lv_textarea_set_password_mode(s_ntfy_token, !hidden);
+    lv_obj_t *label = lv_obj_get_child(btn, 0);
+    if (label) {
+        lv_label_set_text(label, hidden ? "Hide" : "Show");
+    }
+}
+
+static void ntfy_save_ui(lv_event_t *e)
+{
+    (void)e;
+    snapshot_ntfy_fields();
+    hide_keyboard();
+    if (!ntfy_valid_topic(s_ntfy_topic_edit)) {
+        if (s_ntfy_status) {
+            lv_label_set_text(s_ntfy_status, "Topic must be 4-47 letters, numbers, - or _.");
+        }
+        return;
+    }
+    if (s_ntfy_token_edit[0] && !ntfy_valid_token(s_ntfy_token_edit)) {
+        if (s_ntfy_status) {
+            lv_label_set_text(s_ntfy_status, "Access token must be 8-64 visible characters.");
+        }
+        return;
+    }
+    s_ntfy_enable_after_save = ntfy_get().enabled;
+    show_confirm_overlay(CONFIRM_NTFY_SAVE, 0, "Confirm ntfy Setup",
+                         "Save this ntfy topic and optional access token?");
+}
+
+static void ntfy_toggle_alerts(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    const ntfy_config_t cfg = ntfy_get();
+    if (cfg.enabled) {
+        show_confirm_overlay(CONFIRM_NTFY_DISABLE, 0, "Confirm ntfy Alerts",
+                             "Stop sending chamber alerts to ntfy?");
+        return;
+    }
+    if (!cfg.topic_saved) {
+        if (s_ntfy_status) {
+            lv_label_set_text(s_ntfy_status, "Save a topic before turning alerts on.");
+        }
+        return;
+    }
+    show_confirm_overlay(CONFIRM_NTFY_ENABLE, 0, "Confirm ntfy Alerts",
+                         "Send chamber warnings to this ntfy topic?");
+}
+
+static void ntfy_send_test(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    const ntfy_config_t cfg = ntfy_get();
+    if (!cfg.topic_saved) {
+        if (s_ntfy_status) {
+            lv_label_set_text(s_ntfy_status, "Save a topic before sending a test alert.");
+        }
+        return;
+    }
+    show_confirm_overlay(CONFIRM_NTFY_TEST, 0, "Confirm ntfy Test",
+                         "Send a test notification to this ntfy topic?");
+}
+
+static void ntfy_clear_ui(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    show_confirm_overlay(CONFIRM_NTFY_CLEAR, 0, "Confirm Clear ntfy",
+                         "Clear the saved ntfy topic and access token?");
+}
+
+static void ntfy_all_on(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    show_confirm_overlay(CONFIRM_NTFY_ALL_ON, 0, "Confirm All Alerts",
+                         "Turn on every ntfy alert type?");
+}
+
+static void ntfy_all_off(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    show_confirm_overlay(CONFIRM_NTFY_ALL_OFF, 0, "Confirm All Alerts",
+                         "Turn off every ntfy alert type?");
+}
+
+static void ntfy_toggle_one(lv_event_t *e)
+{
+    hide_keyboard();
+    const int alert = (int)(intptr_t)lv_event_get_user_data(e);
+    const ntfy_config_t cfg = ntfy_get();
+    if (alert < 0 || alert >= NTFY_ALERT_COUNT) {
+        return;
+    }
+    char message[96];
+    snprintf(message, sizeof(message), "%s %s alerts?",
+             cfg.alert_on[alert] ? "Turn off" : "Turn on",
+             ntfy_alert_name((ntfy_alert_t)alert));
+    show_confirm_overlay(CONFIRM_NTFY_ALERT, alert, "Confirm Alert Type", message);
+}
+
+static void ntfy_repeat_minus(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    if (s_ntfy_repeat_edit > NTFY_REPEAT_MIN_MIN) {
+        s_ntfy_repeat_edit -= 5;
+        if (s_ntfy_repeat_edit < NTFY_REPEAT_MIN_MIN) {
+            s_ntfy_repeat_edit = NTFY_REPEAT_MIN_MIN;
+        }
+    }
+    s_settings_ntfy = true;
+    show_settings();
+}
+
+static void ntfy_repeat_plus(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    if (s_ntfy_repeat_edit < NTFY_REPEAT_MIN_MAX) {
+        s_ntfy_repeat_edit += 5;
+        if (s_ntfy_repeat_edit > NTFY_REPEAT_MIN_MAX) {
+            s_ntfy_repeat_edit = NTFY_REPEAT_MIN_MAX;
+        }
+    }
+    s_settings_ntfy = true;
+    show_settings();
+}
+
+static void ntfy_save_repeat(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    if (!ntfy_valid_repeat_min(s_ntfy_repeat_edit)) {
+        s_ntfy_repeat_edit = ntfy_get().repeat_min;
+    }
+    char message[96];
+    snprintf(message, sizeof(message),
+             "Wait %d minutes before sending the same alert again?", s_ntfy_repeat_edit);
+    show_confirm_overlay(CONFIRM_NTFY_REPEAT, 0, "Confirm Alert Wait Time", message);
+}
+
+static lv_obj_t *add_ntfy_toggle_row(lv_obj_t *parent, const char *label, bool on, ntfy_alert_t alert)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, 56);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_radius(row, 12, 0);
+    lv_obj_set_style_pad_all(row, 8, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *name = plain_label(row, label, COL_TEXT, &lv_font_montserrat_16);
+    lv_obj_align(name, LV_ALIGN_LEFT_MID, 4, 0);
+
+    lv_obj_t *btn = lv_button_create(row);
+    lv_obj_set_size(btn, 88, 36);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(on ? 0x1F7A34 : 0x1A3320), 0);
+    lv_obj_set_style_radius(btn, 10, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_add_event_cb(btn, ntfy_toggle_one, LV_EVENT_CLICKED, (void *)(intptr_t)alert);
+    lv_obj_t *btn_lab = lv_label_create(btn);
+    lv_label_set_text(btn_lab, on ? "ON" : "OFF");
+    lv_obj_set_style_text_color(btn_lab, lv_color_hex(COL_TEXT), 0);
+    lv_obj_center(btn_lab);
+    return row;
+}
+
+static lv_obj_t *add_ntfy_field(lv_obj_t *parent, const char *label, const char *value,
+                                const char *placeholder, int max_len, bool password)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, 78);
+    lv_obj_set_style_bg_color(row, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_radius(row, 12, 0);
+    lv_obj_set_style_pad_all(row, 8, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *cap = plain_label(row, label, COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_pos(cap, 0, 0);
+
+    lv_obj_t *ta = lv_textarea_create(row);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_max_length(ta, max_len);
+    lv_textarea_set_placeholder_text(ta, placeholder);
+    lv_textarea_set_text(ta, value ? value : "");
+    lv_textarea_set_password_mode(ta, password);
+    lv_obj_set_height(ta, 44);
+    lv_obj_set_style_text_font(ta, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_pad_ver(ta, 8, 0);
+    lv_obj_set_style_pad_hor(ta, 10, 0);
+    lv_obj_add_event_cb(ta, edit_text_focused, LV_EVENT_FOCUSED, NULL);
+    lv_obj_add_event_cb(ta, keyboard_done, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(ta, keyboard_done, LV_EVENT_CANCEL, NULL);
+
+    if (password) {
+        lv_obj_set_width(ta, lv_pct(78));
+        lv_obj_align(ta, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+        lv_obj_t *show = lv_button_create(row);
+        lv_obj_set_size(show, 72, 36);
+        lv_obj_align(show, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
+        lv_obj_set_style_bg_color(show, lv_color_hex(0x1A3320), 0);
+        lv_obj_set_style_radius(show, 10, 0);
+        lv_obj_set_style_shadow_width(show, 0, 0);
+        lv_obj_add_event_cb(show, ntfy_toggle_token, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *show_lab = lv_label_create(show);
+        lv_label_set_text(show_lab, "Show");
+        lv_obj_set_style_text_color(show_lab, lv_color_hex(COL_TEXT), 0);
+        lv_obj_center(show_lab);
+    } else {
+        lv_obj_set_width(ta, lv_pct(100));
+        lv_obj_align(ta, LV_ALIGN_BOTTOM_MID, 0, 0);
+    }
+    return ta;
+}
+
+static void show_ntfy(void)
+{
+    const ntfy_config_t cfg = ntfy_get();
+    if (!ntfy_valid_repeat_min(s_ntfy_repeat_edit)) {
+        s_ntfy_repeat_edit = cfg.repeat_min;
+    }
+    plain_label(s_body, "ntfy Alerts", COL_TEXT, &lv_font_montserrat_20);
+    lv_obj_t *hint = plain_label(s_body,
+                                 "Install the free ntfy app, subscribe to this topic, then turn alerts on. "
+                                 "Choose all alerts or only the ones you want, and set how long to wait before sending the same alert again.",
+                                 COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_set_width(hint, lv_pct(100));
+
+    lv_obj_t *card = settings_card(s_body, 188);
+    s_ntfy_status = plain_label(card, "", COL_TEXT, &lv_font_montserrat_12);
+    lv_obj_set_width(s_ntfy_status, lv_pct(100));
+    lv_label_set_long_mode(s_ntfy_status, LV_LABEL_LONG_WRAP);
+    s_ntfy_seen[0] = '\0';
+    refresh_ntfy_status();
+
+    s_ntfy_topic = add_ntfy_field(s_body, "Topic", cfg.topic, "myco-chamber",
+                                  NTFY_TOPIC_MAX - 1, false);
+    s_ntfy_token = add_ntfy_field(s_body, "Access Token", "",
+                                  cfg.token_saved ? "Saved - leave blank to keep" : "Optional for private topics",
+                                  NTFY_TOKEN_MAX - 1, true);
+
+    settings_btn(s_body, "SAVE ALERT INFO", ntfy_save_ui, NULL, 0x1F7A34);
+    settings_btn(s_body, cfg.enabled ? "TURN ALERTS OFF" : "TURN ALERTS ON",
+                 ntfy_toggle_alerts, NULL, 0x1A3320);
+
+    plain_label(s_body, "Alert Types", COL_TEXT, &lv_font_montserrat_16);
+    settings_btn(s_body, "TURN ALL ALERTS ON", ntfy_all_on, NULL, 0x1F7A34);
+    settings_btn(s_body, "TURN ALL ALERTS OFF", ntfy_all_off, NULL, 0x1A3320);
+    for (int i = 0; i < NTFY_ALERT_COUNT; i++) {
+        add_ntfy_toggle_row(s_body, ntfy_alert_name((ntfy_alert_t)i), cfg.alert_on[i], (ntfy_alert_t)i);
+    }
+
+    lv_obj_t *repeat = lv_obj_create(s_body);
+    lv_obj_set_width(repeat, lv_pct(100));
+    lv_obj_set_height(repeat, 72);
+    lv_obj_set_style_bg_color(repeat, lv_color_hex(COL_GLASS), 0);
+    lv_obj_set_style_bg_opa(repeat, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(repeat, lv_color_hex(COL_LINE), 0);
+    lv_obj_set_style_border_width(repeat, 1, 0);
+    lv_obj_set_style_radius(repeat, 12, 0);
+    lv_obj_set_style_pad_all(repeat, 8, 0);
+    lv_obj_clear_flag(repeat, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *repeat_lab = plain_label(repeat, "Wait between same alerts", COL_MUTED, &lv_font_montserrat_12);
+    lv_obj_align(repeat_lab, LV_ALIGN_TOP_LEFT, 4, 0);
+    lv_obj_t *minus = lv_button_create(repeat);
+    lv_obj_set_size(minus, 48, 32);
+    lv_obj_align(minus, LV_ALIGN_BOTTOM_LEFT, 4, 0);
+    lv_obj_set_style_bg_color(minus, lv_color_hex(0x1A3320), 0);
+    lv_obj_add_event_cb(minus, ntfy_repeat_minus, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *minus_lab = lv_label_create(minus);
+    lv_label_set_text(minus_lab, "-");
+    lv_obj_center(minus_lab);
+    lv_obj_t *value = plain_label(repeat, "", COL_TEXT, &lv_font_montserrat_16);
+    lv_label_set_text_fmt(value, "%d min", s_ntfy_repeat_edit);
+    lv_obj_align(value, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_t *plus = lv_button_create(repeat);
+    lv_obj_set_size(plus, 48, 32);
+    lv_obj_align(plus, LV_ALIGN_BOTTOM_RIGHT, -4, 0);
+    lv_obj_set_style_bg_color(plus, lv_color_hex(0x1F7A34), 0);
+    lv_obj_add_event_cb(plus, ntfy_repeat_plus, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *plus_lab = lv_label_create(plus);
+    lv_label_set_text(plus_lab, "+");
+    lv_obj_center(plus_lab);
+    settings_btn(s_body, "SAVE ALERT WAIT TIME", ntfy_save_repeat, NULL, 0x1F7A34);
+
+    settings_btn(s_body, "SEND A TEST ALERT", ntfy_send_test, NULL, 0x1A3320);
+    settings_btn(s_body, "CLEAR ALERT INFO", ntfy_clear_ui, NULL, 0x1A3320);
+    settings_btn(s_body, "BACK", back_from_ntfy, NULL, 0x1A3320);
+}
+
 static void show_settings(void)
 {
     if (s_settings_fw_notes) {
@@ -2628,6 +4045,18 @@ static void show_settings(void)
     }
     if (s_settings_fw) {
         show_firmware_settings();
+        return;
+    }
+    if (s_settings_crash) {
+        show_crash_logs();
+        return;
+    }
+    if (s_settings_thingspeak) {
+        show_thingspeak();
+        return;
+    }
+    if (s_settings_ntfy) {
+        show_ntfy();
         return;
     }
 
@@ -2658,7 +4087,7 @@ static void show_settings(void)
 
     lv_obj_t *grid = lv_obj_create(s_body);
     lv_obj_set_width(grid, lv_pct(100));
-    lv_obj_set_height(grid, 328);
+    lv_obj_set_height(grid, 392);
     lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(grid, 0, 0);
     lv_obj_set_style_pad_all(grid, 0, 0);
@@ -2679,8 +4108,26 @@ static void show_settings(void)
                   backup_now, NULL);
     settings_tile(grid, LV_SYMBOL_EYE_OPEN, "Light Calibration", "Set what 100% light means",
                   open_light_cal, NULL);
+    const thingspeak_config_t ts = thingspeak_get();
+    settings_tile(grid, LV_SYMBOL_UPLOAD, "ThingSpeak",
+                  ts.enabled ? "Reporting every 30 min" : (ts.key_saved ? "API saved, reporting off" : "Set channel and API key"),
+                  open_thingspeak, NULL);
+    const ntfy_config_t ntfy = ntfy_get();
+    settings_tile(grid, LV_SYMBOL_BELL, "ntfy Alerts",
+                  ntfy.enabled ? "Phone alerts on" : "Set topic for phone alerts",
+                  open_ntfy, NULL);
     settings_tile(grid, LV_SYMBOL_WARNING, "Factory Reset", "Restore chamber defaults",
                   factory_reset, NULL);
+    char crash_note[32];
+    const int crashes = crash_log_count();
+    if (crashes == 0) {
+        snprintf(crash_note, sizeof(crash_note), "No crashes recorded");
+    } else if (crashes == 1) {
+        snprintf(crash_note, sizeof(crash_note), "1 crash recorded");
+    } else {
+        snprintf(crash_note, sizeof(crash_note), "%d crashes recorded", crashes);
+    }
+    settings_tile(grid, LV_SYMBOL_WARNING, "Crash Logs", crash_note, open_crash_logs, NULL);
 }
 
 static void finish_setup(void)
@@ -3269,18 +4716,26 @@ void ui_refresh(void)
     if (s_ctrl_active) {
         refresh_manual();
     }
-    if (s_settings_light_cal) {
+    if (s_page == PAGE_SET && s_settings_light_cal) {
         refresh_light_cal();
     }
-    if (s_settings_fw && !s_settings_fw_notes && !s_ota_grow_confirm) {
+    if (s_page == PAGE_SET && s_settings_thingspeak) {
+        refresh_thingspeak_status();
+    }
+    if (s_page == PAGE_SET && s_settings_ntfy) {
+        refresh_ntfy_status();
+    }
+    if (s_page == PAGE_SET && s_settings_fw && !s_settings_fw_notes && !s_ota_grow_confirm) {
         const ota_status_t ota = ota_mgr_status();
         if (strcmp(s_fw_status_seen, ota.status) != 0) {
             strncpy(s_fw_status_seen, ota.status, sizeof(s_fw_status_seen) - 1);
             show_settings();
         }
     }
+    check_dew_point_warning();
+    check_mister_current_warning();
     if (!s_ota_prompt && !s_settings_fw_notes && !s_ota_grow_confirm && !s_confirm_overlay &&
-        ota_mgr_should_prompt()) {
+        !s_dew_overlay && !s_mister_overlay && ota_mgr_should_prompt()) {
         show_ota_prompt();
     }
     bsp_display_unlock();

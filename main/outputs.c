@@ -268,7 +268,9 @@ void outputs_set_manual(bool manual)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_manual = manual;
     if (!manual) {
-        drive_all_low();
+        for (int i = 0; i < OUTPUT_COUNT; i++) {
+            s_manual_deadline_us[i] = 0;
+        }
     }
     xSemaphoreGive(s_lock);
 }
@@ -308,11 +310,24 @@ esp_err_t outputs_set(output_id_t id, bool on)
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
     }
+    if (!s_manual && id == OUTPUT_INTAKE && !on && s_on[OUTPUT_MISTER]) {
+        xSemaphoreGive(s_lock);
+        ESP_LOGW(TAG, "Intake stays ON while the mister is running");
+        return ESP_OK;
+    }
     if (s_on[id] == on) {
+        if (!s_manual && id == OUTPUT_MISTER && on && !s_on[OUTPUT_INTAKE]) {
+            drive_pin(OUTPUT_INTAKE, true);
+            ESP_LOGI(TAG, "INTAKE FAN ON with mister");
+        }
         xSemaphoreGive(s_lock);
         return ESP_OK;
     }
 
+    if (!s_manual && id == OUTPUT_MISTER && on && !s_on[OUTPUT_INTAKE]) {
+        drive_pin(OUTPUT_INTAKE, true);
+        ESP_LOGI(TAG, "INTAKE FAN ON with mister");
+    }
     drive_pin(id, on);
     if (s_manual && on) {
         s_manual_deadline_us[id] = esp_timer_get_time() + ((int64_t)s_desc[id].timeout_ms * 1000);

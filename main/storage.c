@@ -159,6 +159,7 @@ bool storage_ensure_layout(void)
         "/sdcard/myco/logs/sessions",
         "/sdcard/myco/logs/equipment",
         "/sdcard/myco/logs/faults",
+        "/sdcard/myco/logs/crashes",
         "/sdcard/myco/backups",
         "/sdcard/myco/backups/profiles",
         "/sdcard/myco/exports",
@@ -277,6 +278,10 @@ bool storage_nvs_erase_user(void)
     const char *keys[] = {
         "wifi_ssid", "wifi_pass", "tz", "setup_done", "grow_json",
         "settings_json", "clock_meta", "api_token",
+        "ts_enable", "ts_channel", "ts_write_key",
+        "ntfy_enable", "ntfy_topic", "ntfy_token", "ntfy_crash",
+        "ntfy_repeat", "ntfy_mister", "ntfy_dew", "ntfy_humid",
+        "ntfy_pause", "ntfy_fault", "ntfy_cr_en",
     };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         nvs_erase_key(handle, keys[i]);

@@ -28,6 +28,16 @@ DECL_ASSET(thumb_pioppino_rgb565);
 DECL_ASSET(thumb_enoki_rgb565);
 DECL_ASSET(thumb_cordyceps_rgb565);
 DECL_ASSET(thumb_psilocybin_rgb565);
+DECL_ASSET(thumb_golden_oyster_rgb565);
+DECL_ASSET(thumb_phoenix_rgb565);
+DECL_ASSET(thumb_elm_oyster_rgb565);
+DECL_ASSET(thumb_maitake_rgb565);
+DECL_ASSET(thumb_nameko_rgb565);
+DECL_ASSET(thumb_beech_shimeji_rgb565);
+DECL_ASSET(thumb_wood_ear_rgb565);
+DECL_ASSET(thumb_white_button_rgb565);
+DECL_ASSET(thumb_shaggy_mane_rgb565);
+DECL_ASSET(thumb_almond_rgb565);
 DECL_ASSET(photo_blue_oyster_rgb565);
 DECL_ASSET(photo_pink_oyster_rgb565);
 DECL_ASSET(photo_lions_mane_rgb565);
@@ -40,6 +50,16 @@ DECL_ASSET(photo_pioppino_rgb565);
 DECL_ASSET(photo_enoki_rgb565);
 DECL_ASSET(photo_cordyceps_rgb565);
 DECL_ASSET(photo_psilocybin_rgb565);
+DECL_ASSET(photo_golden_oyster_rgb565);
+DECL_ASSET(photo_phoenix_rgb565);
+DECL_ASSET(photo_elm_oyster_rgb565);
+DECL_ASSET(photo_maitake_rgb565);
+DECL_ASSET(photo_nameko_rgb565);
+DECL_ASSET(photo_beech_shimeji_rgb565);
+DECL_ASSET(photo_wood_ear_rgb565);
+DECL_ASSET(photo_white_button_rgb565);
+DECL_ASSET(photo_shaggy_mane_rgb565);
+DECL_ASSET(photo_almond_rgb565);
 DECL_ASSET(thumb_user_rgb565);
 DECL_ASSET(photo_user_rgb565);
 
@@ -54,7 +74,7 @@ static lv_image_dsc_t s_splash;
 static lv_image_dsc_t s_logo;
 static uint8_t *s_bg_ram;
 static uint8_t *s_splash_ram;
-static species_asset_t s_species[12];
+static species_asset_t s_species[22];
 static lv_image_dsc_t s_user_thumb;
 static lv_image_dsc_t s_user_photo;
 
@@ -77,23 +97,33 @@ void ui_assets_init(void)
     fill_dsc(&s_splash, splash_rgb565_start, 800, 480);
     fill_dsc(&s_logo, logo_rgb565_start, 40, 40);
 
-    static const char *ids[12] = {
+    static const char *ids[22] = {
         "blue_oyster", "pink_oyster", "lions_mane", "shiitake", "chestnut", "king_oyster",
         "turkey_tail", "reishi", "pioppino", "enoki", "cordyceps", "psilocybin",
+        "golden_oyster", "phoenix", "elm_oyster", "maitake", "nameko", "beech_shimeji",
+        "wood_ear", "white_button", "shaggy_mane", "almond",
     };
-    const uint8_t *thumbs[12] = {
+    const uint8_t *thumbs[22] = {
         thumb_blue_oyster_rgb565_start, thumb_pink_oyster_rgb565_start, thumb_lions_mane_rgb565_start,
         thumb_shiitake_rgb565_start, thumb_chestnut_rgb565_start, thumb_king_oyster_rgb565_start,
         thumb_turkey_tail_rgb565_start, thumb_reishi_rgb565_start, thumb_pioppino_rgb565_start,
         thumb_enoki_rgb565_start, thumb_cordyceps_rgb565_start, thumb_psilocybin_rgb565_start,
+        thumb_golden_oyster_rgb565_start, thumb_phoenix_rgb565_start, thumb_elm_oyster_rgb565_start,
+        thumb_maitake_rgb565_start, thumb_nameko_rgb565_start, thumb_beech_shimeji_rgb565_start,
+        thumb_wood_ear_rgb565_start, thumb_white_button_rgb565_start, thumb_shaggy_mane_rgb565_start,
+        thumb_almond_rgb565_start,
     };
-    const uint8_t *photos[12] = {
+    const uint8_t *photos[22] = {
         photo_blue_oyster_rgb565_start, photo_pink_oyster_rgb565_start, photo_lions_mane_rgb565_start,
         photo_shiitake_rgb565_start, photo_chestnut_rgb565_start, photo_king_oyster_rgb565_start,
         photo_turkey_tail_rgb565_start, photo_reishi_rgb565_start, photo_pioppino_rgb565_start,
         photo_enoki_rgb565_start, photo_cordyceps_rgb565_start, photo_psilocybin_rgb565_start,
+        photo_golden_oyster_rgb565_start, photo_phoenix_rgb565_start, photo_elm_oyster_rgb565_start,
+        photo_maitake_rgb565_start, photo_nameko_rgb565_start, photo_beech_shimeji_rgb565_start,
+        photo_wood_ear_rgb565_start, photo_white_button_rgb565_start, photo_shaggy_mane_rgb565_start,
+        photo_almond_rgb565_start,
     };
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 22; i++) {
         s_species[i].id = ids[i];
         fill_dsc(&s_species[i].thumb, thumbs[i], 104, 104);
         fill_dsc(&s_species[i].photo, photos[i], 200, 200);
@@ -139,7 +169,7 @@ const lv_image_dsc_t *ui_assets_logo(void)
 static const species_asset_t *find_species(const char *species_id)
 {
     if (species_id != NULL) {
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < 22; i++) {
             if (strcmp(s_species[i].id, species_id) == 0) {
                 return &s_species[i];
             }

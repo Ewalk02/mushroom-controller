@@ -83,7 +83,7 @@ Limits, also in `board_config.h`:
 - Mister test: 15 seconds.
 - Every other output test: 60 seconds.
 - The mister cannot be turned on unless the INA219 was identified. If the INA219 stops answering, the mister is forced off.
-- A near-zero mister current (under 20 mA) is shown as a caution. It can be low water, a dry transducer, or wiring. It is not treated as proof of low water.
+- A mister current under 100 mA, while the mister is commanded ON, is shown as a caution. A healthy mister draws about 400 mA. Low current can be low water, a dry transducer, or wiring. It is not treated as proof of low water.
 - A reset does not turn anything back on.
 
 Only one of the six outputs is active at a time. There is no combined mister-plus-blower button in this test. Those two loads can be checked separately. Do not leave the mister running without water and without a plan for fresh air; the 15 second cap is only a firmware limit, not a substitute for that.

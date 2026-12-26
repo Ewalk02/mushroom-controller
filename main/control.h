@@ -32,11 +32,14 @@ typedef struct {
     int circ_remain_s;
     int light_setpoint;
     int led_pwm;
+    bool led_override;
+    int led_override_remain_s;
 } control_status_t;
 
 void control_start(void);
 void control_set_manual(bool manual);
 void control_set_maintenance(bool maintenance);
+void control_toggle_home_led(void);
 control_status_t control_get(void);
 void control_clear_fault(void);
 const char *control_state_name(app_state_t state);

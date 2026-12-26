@@ -19,6 +19,10 @@ idf_component_register(
         "semver.c"
         "ota_manifest.c"
         "ota_mgr.c"
+        "crash_log.c"
+        "thingspeak.c"
+        "touch_guard.c"
+        "ntfy.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_gpio
@@ -44,6 +48,7 @@ idf_component_register(
         mbedtls
         bootloader_support
         esp_partition
+        espcoredump
     EMBED_FILES
         "assets/bg_home.rgb565"
         "assets/splash.rgb565"
@@ -60,6 +65,16 @@ idf_component_register(
         "assets/thumb_enoki.rgb565"
         "assets/thumb_cordyceps.rgb565"
         "assets/thumb_psilocybin.rgb565"
+        "assets/thumb_golden_oyster.rgb565"
+        "assets/thumb_phoenix.rgb565"
+        "assets/thumb_elm_oyster.rgb565"
+        "assets/thumb_maitake.rgb565"
+        "assets/thumb_nameko.rgb565"
+        "assets/thumb_beech_shimeji.rgb565"
+        "assets/thumb_wood_ear.rgb565"
+        "assets/thumb_white_button.rgb565"
+        "assets/thumb_shaggy_mane.rgb565"
+        "assets/thumb_almond.rgb565"
         "assets/photo_blue_oyster.rgb565"
         "assets/photo_pink_oyster.rgb565"
         "assets/photo_lions_mane.rgb565"
@@ -72,6 +87,16 @@ idf_component_register(
         "assets/photo_enoki.rgb565"
         "assets/photo_cordyceps.rgb565"
         "assets/photo_psilocybin.rgb565"
+        "assets/photo_golden_oyster.rgb565"
+        "assets/photo_phoenix.rgb565"
+        "assets/photo_elm_oyster.rgb565"
+        "assets/photo_maitake.rgb565"
+        "assets/photo_nameko.rgb565"
+        "assets/photo_beech_shimeji.rgb565"
+        "assets/photo_wood_ear.rgb565"
+        "assets/photo_white_button.rgb565"
+        "assets/photo_shaggy_mane.rgb565"
+        "assets/photo_almond.rgb565"
         "assets/thumb_user.rgb565"
         "assets/photo_user.rgb565"
 )

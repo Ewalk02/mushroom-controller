@@ -1,12 +1,14 @@
 #include "board_config.h"
 #include "bsp/esp32_p4_platform.h"
 #include "control.h"
+#include "crash_log.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "fw_version.h"
 #include "grow.h"
 #include "light_cal.h"
+#include "ntfy.h"
 #include "logger.h"
 #include "lvgl.h"
 #include "ota_mgr.h"
@@ -16,7 +18,9 @@
 #include "sensors.h"
 #include "settings.h"
 #include "storage.h"
+#include "thingspeak.h"
 #include "time_mgr.h"
+#include "touch_guard.h"
 #include "ui.h"
 #include "wifi_mgr.h"
 
@@ -66,6 +70,9 @@ static bool start_display(void)
     if (bsp_display_backlight_on() != ESP_OK) {
         ESP_LOGW(TAG, "Backlight I2C write failed");
     }
+    if (!touch_guard_start()) {
+        ESP_LOGW(TAG, "Touch guard did not start; using the stock touch reader");
+    }
     return true;
 }
 
@@ -82,10 +89,13 @@ void app_main(void)
 
     storage_init();
     settings_init();
+    thingspeak_init();
     light_cal_init();
     profiles_init();
     grow_init();
     time_mgr_init();
+    crash_log_capture();
+    ntfy_init();
 
     sensors_init();
     outputs_set_mister_allowed(sensors_ina_present());
@@ -98,6 +108,7 @@ void app_main(void)
      * so slot 0 remains available for the microSD. */
     vTaskDelay(pdMS_TO_TICKS(200));
     storage_mount_sd();
+    crash_log_poll();
     light_cal_backup();
     profiles_init();
 
@@ -119,4 +130,6 @@ void app_main(void)
     safety_start();
     ota_mgr_start();
     ota_mgr_boot_confirm();
+    thingspeak_start();
+    ntfy_start();
 }

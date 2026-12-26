@@ -32,6 +32,7 @@ static void fill(profile_t *p, const char *id, const char *name, const char *sci
     p->rh_low = rh0;
     p->rh_high = rh1;
     p->light_hours = light_h;
+    p->light_start_min = 7 * 60;
     p->led_brightness = 80;
     p->intake_on_s = in_on;
     p->intake_every_s = in_every;
@@ -55,53 +56,120 @@ static void load_factory_one(int index, profile_t *out)
     switch (index) {
     case 0:
         fill(out, "blue_oyster", "Blue Oyster", "Pleurotus ostreatus",
-             "Gourmet", standard, 55, 65, 88, 93, 12, 45, 300, 30, 300);
+             "Gourmet", standard, 55, 65, 88, 93, 12, 45, 1800, 30, 300);
         break;
     case 1:
         fill(out, "pink_oyster", "Pink Oyster", "Pleurotus djamor",
-             "Gourmet", standard, 70, 85, 88, 93, 12, 45, 300, 30, 300);
+             "Gourmet", standard, 70, 85, 88, 93, 12, 45, 1800, 30, 300);
         break;
     case 2:
         fill(out, "lions_mane", "Lion's Mane", "Hericium erinaceus",
-             "Gourmet", standard, 60, 68, 88, 93, 12, 45, 300, 30, 300);
+             "Gourmet", standard, 60, 68, 88, 93, 12, 45, 1800, 30, 300);
         break;
     case 3:
         fill(out, "shiitake", "Shiitake", "Lentinula edodes",
-             "Gourmet", standard, 60, 70, 85, 90, 12, 30, 600, 30, 300);
+             "Gourmet", standard, 60, 70, 85, 90, 12, 30, 1800, 30, 300);
         break;
     case 4:
         fill(out, "chestnut", "Chestnut", "Pholiota adiposa",
-             "Gourmet", standard, 60, 70, 88, 93, 12, 30, 420, 30, 300);
+             "Gourmet", standard, 60, 70, 88, 93, 12, 30, 1800, 30, 300);
         break;
     case 5:
         fill(out, "king_oyster", "King Oyster", "Pleurotus eryngii",
-             "Gourmet", standard, 50, 65, 85, 90, 12, 30, 600, 20, 300);
+             "Gourmet", standard, 50, 65, 85, 90, 12, 30, 1800, 20, 300);
         break;
     case 6:
         fill(out, "turkey_tail", "Turkey Tail", "Trametes versicolor",
-             "Medicinal", standard, 55, 70, 88, 93, 12, 30, 600, 30, 300);
+             "Medicinal", standard, 55, 70, 88, 93, 12, 30, 1800, 30, 300);
         break;
     case 7:
         fill(out, "reishi", "Reishi Conk", "Ganoderma lucidum",
-             "Medicinal", standard, 75, 85, 88, 93, 12, 30, 420, 20, 300);
+             "Medicinal", standard, 75, 85, 88, 93, 12, 30, 1800, 20, 300);
         break;
     case 8:
         fill(out, "pioppino", "Pioppino", "Cyclocybe aegerita",
-             "Gourmet", standard, 60, 70, 88, 92, 12, 45, 420, 30, 300);
+             "Gourmet", standard, 60, 70, 88, 92, 12, 45, 1800, 30, 300);
         break;
     case 9:
         fill(out, "enoki", "Enoki", "Flammulina velutipes",
-             "Gourmet", standard, 45, 60, 88, 93, 10, 30, 600, 20, 300);
+             "Gourmet", standard, 45, 60, 88, 93, 10, 30, 1800, 20, 300);
         break;
     case 10:
         fill(out, "cordyceps", "Cordyceps", "Cordyceps militaris",
              "Medicinal",
              "Prefers cool-to-mild fruiting temps, moderate fresh air, and consistent moisture. Harvest when clubs are bright orange and firm.",
-             60, 70, 85, 92, 12, 30, 600, 20, 300);
+             60, 70, 85, 92, 12, 30, 1800, 20, 300);
+        break;
+    case 11:
+        fill(out, "psilocybin", "Psilocybin", "Psilocybe cubensis",
+             "Specialty", shared, 60, 70, 85, 92, 12, 30, 1800, 20, 300);
+        break;
+    case 12:
+        fill(out, "golden_oyster", "Golden Oyster", "Pleurotus citrinopileatus",
+             "Gourmet",
+             "Warm-loving oyster; high fresh-air demand. Monitor cap shape and avoid wet surfaces.",
+             70, 80, 90, 95, 12, 45, 1800, 30, 300);
+        break;
+    case 13:
+        fill(out, "phoenix", "Phoenix Oyster", "Pleurotus pulmonarius",
+             "Gourmet",
+             "Warm-weather oyster; frequent fresh air helps prevent elongated stems and small caps.",
+             65, 75, 85, 90, 12, 45, 1800, 30, 300);
+        break;
+    case 14:
+        fill(out, "elm_oyster", "Elm Oyster", "Hypsizygus ulmarius",
+             "Gourmet",
+             "Hardwood decomposer; oyster-like common name, but not a Pleurotus species.",
+             60, 75, 90, 95, 12, 45, 1800, 30, 300);
+        break;
+    case 15:
+        fill(out, "maitake", "Maitake", "Grifola frondosa",
+             "Medicinal",
+             "Advanced hardwood species; pinning and mature fronds need different RH; cool temperatures.",
+             50, 60, 85, 95, 12, 30, 1800, 20, 300);
+        out->fruit_days = 14;
+        break;
+    case 16:
+        fill(out, "nameko", "Nameko", "Pholiota microspora",
+             "Gourmet",
+             "Cool fruiting; amber, naturally glossy caps require steady high humidity without direct drafts.",
+             55, 65, 90, 95, 12, 30, 1800, 20, 300);
+        break;
+    case 17:
+        fill(out, "beech_shimeji", "Beech / Shimeji", "Hypsizygus marmoreus",
+             "Gourmet",
+             "Advanced, cool-fruiting shimeji; long maturation and careful temperature control required.",
+             55, 60, 90, 95, 12, 30, 1800, 20, 300);
+        out->pin_days = 9;
+        out->fruit_days = 12;
+        break;
+    case 18:
+        fill(out, "wood_ear", "Wood Ear", "Auricularia cornea",
+             "Gourmet",
+             "Warm-climate jelly fungus on hardwood; needs moisture and air exchange without drying.",
+             72, 86, 80, 90, 12, 30, 1800, 20, 300);
+        break;
+    case 19:
+        fill(out, "white_button", "White Button", "Agaricus bisporus",
+             "Specialty",
+             "Compost-and-casing crop rather than a sawdust block; fruiting requires cool temperatures.",
+             60, 66, 85, 90, 0, 30, 1800, 20, 300);
+        out->led_brightness = 0;
+        break;
+    case 20:
+        fill(out, "shaggy_mane", "Shaggy Mane", "Coprinus comatus",
+             "Specialty",
+             "Advanced compost/casing crop; fruiting bodies deteriorate rapidly after harvest.",
+             61, 70, 80, 90, 10, 30, 1800, 20, 300);
+        out->fruit_days = 5;
         break;
     default:
-        fill(out, "psilocybin", "Psilocybin", "Psilocybe cubensis",
-             "Specialty", shared, 60, 70, 85, 92, 12, 30, 600, 20, 300);
+        fill(out, "almond", "Almond Agaricus", "Agaricus subrufescens",
+             "Specialty",
+             "Warm compost-and-casing Agaricus; no required LED photoperiod; fruiting RH ~80-85%.",
+             72, 77, 80, 85, 0, 30, 1800, 20, 300);
+        out->led_brightness = 0;
+        out->fruit_days = 12;
         break;
     }
 }
@@ -137,12 +205,13 @@ static void to_json(const profile_t *p, char *out, size_t len)
     sanitize(clean.notes);
     snprintf(out, len,
              "{\"id\":\"%s\",\"name\":\"%s\",\"sci\":\"%s\",\"cat\":\"%s\",\"notes\":\"%s\","
-             "\"t0\":%d,\"t1\":%d,\"rh0\":%d,\"rh1\":%d,\"lh\":%d,\"led\":%d,"
+             "\"t0\":%d,\"t1\":%d,\"rh0\":%d,\"rh1\":%d,\"lh\":%d,\"ls\":%d,\"led\":%d,"
              "\"ion\":%d,\"iev\":%d,\"con\":%d,\"cev\":%d,\"pd\":%d,\"fd\":%d}",
              clean.id, clean.name, clean.scientific, clean.category, clean.notes,
              clean.temp_low_f, clean.temp_high_f, clean.rh_low, clean.rh_high,
-             clean.light_hours, clean.led_brightness, clean.intake_on_s, clean.intake_every_s,
-             clean.circ_on_s, clean.circ_every_s, clean.pin_days, clean.fruit_days);
+             clean.light_hours, clean.light_start_min, clean.led_brightness, clean.intake_on_s,
+             clean.intake_every_s, clean.circ_on_s, clean.circ_every_s, clean.pin_days,
+             clean.fruit_days);
 }
 
 static bool json_str(const char *json, const char *key, char *out, size_t out_len)
@@ -192,6 +261,7 @@ static bool from_json(const char *json, profile_t *p)
     p->rh_low = json_int(json, "rh0", p->rh_low);
     p->rh_high = json_int(json, "rh1", p->rh_high);
     p->light_hours = json_int(json, "lh", p->light_hours);
+    p->light_start_min = json_int(json, "ls", 7 * 60);
     p->led_brightness = json_int(json, "led", p->led_brightness);
     p->intake_on_s = json_int(json, "ion", p->intake_on_s);
     p->intake_every_s = json_int(json, "iev", p->intake_every_s);
@@ -211,7 +281,7 @@ static bool from_json(const char *json, profile_t *p)
 static bool load_saved(const char *id, profile_t *p)
 {
     char key[16];
-    char json[512];
+    char json[640];
     nvs_key(id, key, sizeof(key));
     if (storage_nvs_get_str(key, json, sizeof(json)) && from_json(json, p)) {
         return true;
@@ -229,7 +299,7 @@ static bool load_saved(const char *id, profile_t *p)
 static bool persist_profile(const profile_t *p)
 {
     char key[16];
-    char json[512];
+    char json[640];
     nvs_key(p->id, key, sizeof(key));
     to_json(p, json, sizeof(json));
     const bool nvs_ok = storage_nvs_set_str(key, json);
@@ -243,7 +313,7 @@ static bool persist_profile(const profile_t *p)
 
 static void persist_user_ids(void)
 {
-    char list[128] = {0};
+    char list[1024] = {0};
     for (int i = PROFILE_BUILTIN; i < s_count; i++) {
         if (list[0] != '\0') {
             strncat(list, ",", sizeof(list) - strlen(list) - 1);
@@ -279,6 +349,9 @@ static void clamp_profile(profile_t *p)
     }
     if (p->light_hours > 24) {
         p->light_hours = 24;
+    }
+    if (p->light_start_min < 0 || p->light_start_min >= 24 * 60) {
+        p->light_start_min = 7 * 60;
     }
     if (p->led_brightness < 0) {
         p->led_brightness = 0;
@@ -325,7 +398,7 @@ void profiles_init(void)
         }
     }
 
-    char ids[128] = {0};
+    char ids[1024] = {0};
     storage_nvs_get_str("user_ids", ids, sizeof(ids));
     char *cursor = ids;
     while (cursor != NULL && *cursor != '\0' && s_count < PROFILE_MAX) {
@@ -336,13 +409,25 @@ void profiles_init(void)
         profile_t user;
         memset(&user, 0, sizeof(user));
         fill(&user, cursor, "New Profile", "User profile", "Custom",
-             "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+             "User created profile.", 60, 70, 88, 93, 12, 30, 1800, 20, 300);
         if (load_saved(cursor, &user)) {
             strncpy(user.id, cursor, sizeof(user.id) - 1);
             clamp_profile(&user);
             s_profiles[s_count++] = user;
         }
         cursor = comma != NULL ? comma + 1 : NULL;
+    }
+
+    int32_t fresh_air_migrated = 0;
+    if (!storage_nvs_get_i32("fa_30m", &fresh_air_migrated) || fresh_air_migrated != 1) {
+        for (int i = 0; i < s_count; i++) {
+            if (s_profiles[i].intake_every_s != 1800) {
+                s_profiles[i].intake_every_s = 1800;
+                persist_profile(&s_profiles[i]);
+            }
+        }
+        storage_nvs_set_i32("fa_30m", 1);
+        ESP_LOGI(TAG, "Fresh air interval set to 30 min for all profiles");
     }
 
     if (storage_sd_mounted()) {
@@ -416,7 +501,7 @@ int profiles_create_user(void)
 
     profile_t user;
     fill(&user, id, "New Profile", "User profile", "Custom",
-         "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+         "User created profile.", 60, 70, 88, 93, 12, 30, 1800, 20, 300);
     s_profiles[s_count] = user;
     const int index = s_count++;
     persist_profile(&user);
@@ -473,7 +558,7 @@ bool profiles_restore(int index)
 
     profile_t user;
     fill(&user, s_profiles[index].id, "New Profile", "User profile", "Custom",
-         "User created profile.", 60, 70, 88, 93, 12, 30, 600, 20, 300);
+         "User created profile.", 60, 70, 88, 93, 12, 30, 1800, 20, 300);
     return profiles_save(index, &user);
 }
 
@@ -507,7 +592,7 @@ static void backup_sd_path(const char *id, int slot, char *out, size_t len)
 
 static bool backup_read_slot(const char *id, int slot, char *name, size_t name_len, profile_t *profile)
 {
-    char json[640];
+    char json[768];
     json[0] = '\0';
     if (storage_sd_mounted()) {
         char path[96];
@@ -539,8 +624,8 @@ static bool backup_read_slot(const char *id, int slot, char *name, size_t name_l
 
 static bool backup_write_slot(const char *id, int slot, const char *name, const profile_t *profile)
 {
-    char json[640];
-    char body[512];
+    char json[768];
+    char body[640];
     to_json(profile, body, sizeof(body));
     char clean[PROFILE_BACKUP_NAME];
     strncpy(clean, name && name[0] ? name : "Backup", sizeof(clean) - 1);

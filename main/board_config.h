@@ -52,8 +52,9 @@
 #define BOARD_MISTER_TIMEOUT_MS     15000
 #define BOARD_SENSOR_PERIOD_MS      1000
 
-/* Below this, while the mister is commanded ON, the UI shows a caution. */
-#define BOARD_MISTER_LOW_CURRENT_MA 20
+/* Below this, while the mister is commanded ON, the UI shows a caution.
+ * A healthy mister draws about 400 mA. */
+#define BOARD_MISTER_LOW_CURRENT_MA 100
 
 #define BOARD_LED_PWM_HZ            5000
 #define BOARD_LED_PWM_BITS          10
